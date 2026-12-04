@@ -3,31 +3,24 @@ version: '1.0'
 name: at32l021-firmware-build
 displayName: 'AT32L021 固件自动编译'
 
-# Gitee Go: push / PR / tag 均自动触发；Gitee Go 需先在仓库「服务 → Gitee Go」开通
+# Gitee Go: push 到 main 自动触发；需先在仓库「服务 → Gitee Go」开通流水线
 triggers:
   push:
     branches:
-      precise:
-        - main
-    tags:
-      prefix:
-        - v
-  pr:
-    branches:
-      precise:
+      include:
         - main
 
 stages:
   - stage:
-      name: build
-      displayName: 编译与测试
-      failFast: false
-      steps:
-        - step: build@gcc
-          name: build_firmware
-          displayName: GCC 编译固件
-          gccVersion: 9.4
-          commands: |
+    name: build
+    displayName: 编译与测试
+    steps:
+      - step: build@gcc
+        name: build_firmware
+        displayName: GCC 编译固件
+        gccVersion: 9.4
+        commands:
+          - |
             set -e
 
             # build@gcc 基于 Ubuntu 20.04，安装 ARM 交叉工具链与 newlib-nano
@@ -36,7 +29,7 @@ stages:
               gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
             arm-none-eabi-gcc --version | head -n 1
 
-            # 主机侧 EA038 协议测试（本机 gcc 即可，不依赖硬件）
+            # 主机侧 EA038 协议测试（不依赖硬件）
             gcc -std=c11 -Wall -Wextra -Isrc \
               tests/protocol_host_test.c \
               src/protocol.c src/commands.c src/amp.c \
@@ -51,16 +44,14 @@ stages:
               cp build/firmware.elf build/firmware.bin build/firmware.hex "artifacts/$density/"
             done
             ls -l artifacts/*/
-
-          artifacts:
-            - name: FIRMWARE_BINARIES
-              path:
-                - ./artifacts
-
-        - step: publish@general_artifacts
-          name: publish_firmware
-          displayName: 上传固件制品
-          dependArtifact: FIRMWARE_BINARIES
-          artifactRepository: default
-          artifactName: at32l021-firmware
-          dependsOn: build_firmware
+        artifacts:
+          - name: FIRMWARE_BINARIES
+            path:
+              - ./artifacts
+      - step: publish@general_artifacts
+        name: publish_firmware
+        displayName: 上传固件制品
+        dependArtifact: FIRMWARE_BINARIES
+        artifactRepository: default
+        artifactName: at32l021-firmware
+        dependsOn: build_firmware
