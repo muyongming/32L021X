@@ -1,5 +1,6 @@
 # Local build output (CI produces fresh artifacts on every push)
 build/
+artifacts/
 
 # Local archives / editor leftovers
 *.7z

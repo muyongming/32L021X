@@ -48,6 +48,16 @@ make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 
 `[![Build Firmware](https://github.com/muyongming/32L021X/actions/workflows/build.yml/badge.svg)](https://github.com/muyongming/32L021X/actions/workflows/build.yml)`
 
+## Gitee Go 自动编译
+
+`.workflow/MasterPipeline.yml` 是 Gitee Go 流水线配置。在 Gitee 仓库的「服务 → Gitee Go」开通后（个人账号有免费构建时长），推送即自动编译：
+
+- **触发**：push 到 `main`、推送 `v` 前缀 tag、以及向 `main` 发起 PR。
+- **构建**：`build@gcc` 插件基于 Ubuntu 20.04，在命令中安装 `gcc-arm-none-eabi` 与 newlib-nano，依次编译 x4 / x6 / x8 三种容量，并把 `firmware.elf/.bin/.hex` 按容量分目录暂存为 `FIRMWARE_BINARIES`。
+- **测试**：同一阶段先用主机 gcc 运行 `tests/protocol_host_test.c`，失败即中断后续构建。
+- **制品**：`publish@general_artifacts` 把固件上传到默认制品库 `at32l021-firmware`，可在 Gitee Go「发布记录」下载。
+- 两份 CI 配置并存互不干扰：GitHub 不执行 `.workflow/`，Gitee 也不执行 `.github/`。
+
 ## 默认引脚与功能
 
 | 功能 | 引脚 | 说明 |
