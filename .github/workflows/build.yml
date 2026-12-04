@@ -39,14 +39,19 @@ jobs:
       - name: Build firmware (x${{ matrix.density }})
         run: bash build.sh ${{ matrix.density }}
 
+      - name: Package firmware with flashing scripts
+        run: |
+          mkdir -p package
+          cp build/firmware.elf build/firmware.bin build/firmware.hex package/
+          cp -r flash package/flash
+          cp flash/README.md package/FLASH.md
+          (cd package && zip -qr ../firmware-x${{ matrix.density }}-flash.zip .)
+
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
           name: firmware-x${{ matrix.density }}
-          path: |
-            build/firmware.elf
-            build/firmware.bin
-            build/firmware.hex
+          path: firmware-x${{ matrix.density }}-flash.zip
           if-no-files-found: error
           retention-days: 30
 
@@ -83,5 +88,5 @@ jobs:
       - name: Publish release with firmware
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*/firmware.*
+          files: artifacts/*/*.zip
           generate_release_notes: true

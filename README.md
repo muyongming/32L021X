@@ -40,8 +40,9 @@ make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 - **触发方式**：`push`、`pull_request`，以及 Actions 页面上的手动「Run workflow」。
 - **编译矩阵**：x4 / x6 / x8 三种容量并行构建；Ubuntu runner 通过 apt 安装 `gcc-arm-none-eabi` 等工具链，调用 `bash build.sh <容量>`，无需联网下载其他依赖。
 - **协议测试**：另一个 job 在主机 gcc 下编译并运行 `tests/protocol_host_test.c`，覆盖帧解析、校验错、未知命令、噪声重同步、多字节发送等用例。
-- **固件产物**：三种容量的 `firmware.elf/.bin/.hex` 分别上传为 Artifacts（保留 30 天），在对应 Actions 运行页面下载。
-- **打 Tag 发布**：推送 `v1.0` 这类 tag 时，编译和测试通过后自动创建 Release，并把三种容量的固件作为附件上传。
+- **固件产物**：三种容量各打包为一个 `firmware-x<容量>-flash.zip` 上传为 Artifacts（保留 30 天），在对应 Actions 运行页面下载。
+- **产物包内容**：`firmware.elf/.bin/.hex` + `FLASH.md`（烧录说明）+ `flash/`（DAP-Link/ST-Link 烧录脚本、OpenOCD 目标配置），下载解压后即可直接烧录，无需回到源码仓库。
+- **打 Tag 发布**：推送 `v1.0` 这类 tag 时，编译和测试通过后自动创建 Release，并把三种容量的 zip 产物包作为附件上传。
 - 重复 push 同一分支时，旧的运行会被 `concurrency` 自动取消，只保留最新一次。
 
 需要在 README 顶部加状态徽章时，把 `<owner>/<repo>` 换成你的仓库路径并插入这行：
@@ -52,10 +53,10 @@ make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 
 `.workflow/MasterPipeline.yml` 是 Gitee Go 流水线配置。在 Gitee 仓库的「服务 → Gitee Go」开通后（个人账号有免费构建时长），推送即自动编译：
 
-- **触发**：push 到 `main`、推送 `v` 前缀 tag、以及向 `main` 发起 PR。
-- **构建**：`build@gcc` 插件基于 Ubuntu 20.04，在命令中安装 `gcc-arm-none-eabi` 与 newlib-nano，依次编译 x4 / x6 / x8 三种容量，并把 `firmware.elf/.bin/.hex` 按容量分目录暂存为 `FIRMWARE_BINARIES`。
-- **测试**：同一阶段先用主机 gcc 运行 `tests/protocol_host_test.c`，失败即中断后续构建。
-- **制品**：`publish@general_artifacts` 把固件上传到默认制品库 `at32l021-firmware`，可在 Gitee Go「发布记录」下载。
+- **触发**：push 到 `main`。
+- **构建**：`build@gcc` 插件基于 Ubuntu 20.04，在命令中安装 `gcc-arm-none-eabi`、newlib-nano 与 `zip`；先用主机 gcc 运行 `tests/protocol_host_test.c`，再依次编译 x4 / x6 / x8 三种容量。
+- **产物包**：每个容量目录含 `firmware.elf/.bin/.hex` + `FLASH.md` + `flash/`（烧录脚本与 OpenOCD 配置），并额外生成 `at32l021-<容量>-flash.zip`，开箱即可烧录。
+- **制品**：`publish@general_artifacts` 把整个 `artifacts/`（三个目录 + 三个 zip）上传到默认制品库 `at32l021-firmware`，可在 Gitee Go「发布记录」下载。
 - 两份 CI 配置并存互不干扰：GitHub 不执行 `.workflow/`，Gitee 也不执行 `.github/`。
 
 ## 默认引脚与功能
