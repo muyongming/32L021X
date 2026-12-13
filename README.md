@@ -17,12 +17,53 @@ build/   编译产物（elf / bin / hex，已被 .gitignore 忽略）
 
 ## 编译
 
+Windows / Linux / macOS 三个平台用同一套命令（`Makefile` 的 recipe 是 POSIX sh 语法，
+Windows 下由 Git Bash 或 MSYS2 提供 sh；`build.sh` 本身就是 bash 脚本）：
+
 ```bash
 make                      # 需要 GNU make
 # 或者（本机未装 make 时）
 bash build.sh             # 默认 AT32L021x8 / 64 KB Flash
 bash build.sh x6          # 32 KB Flash
 ```
+
+工具链只要求 `arm-none-eabi-gcc` 在 `PATH` 里；也可以用 `CROSS_COMPILE` 指过去：
+
+```bash
+CROSS_COMPILE=/opt/gcc-arm-none-eabi/bin/arm-none-eabi- bash build.sh
+make TOOLCHAIN=/opt/gcc-arm-none-eabi/bin/arm-none-eabi-
+```
+
+找不到工具链时 `build.sh` 会打印对应平台的安装命令后退出，不会留下一堆 `command not found`。
+
+### 各平台差异（只有这几处）
+
+| 项目 | Windows | Linux / macOS |
+| --- | --- | --- |
+| shell | Git Bash / MSYS2（`make` 需要 POSIX sh） | 自带 |
+| Python | `python`（`PYTHON` 默认值） | `python3`（`PYTHON` 默认值） |
+| OpenOCD | 内置 `tools/artery-openocd/bin-windows_amd64/` | PATH 或 `OPENOCD=/opt/openocd/bin/openocd` |
+| 串口名 | `COM6` | `/dev/ttyUSB0` / `/dev/ttyACM0` |
+| 换行符 | `.bat` 为 CRLF，其余 LF | 全部 LF |
+
+`PYTHON` 按平台自动选：Windows 用 `python`，其余用 `python3`；装的位置不标准就覆盖它，
+例如 `make run PYTHON=/usr/bin/python3.11`。串口名两个平台都直接传给 `--port`，
+脚本用 pyserial 枚举，Linux 上不写 `--port` 也能自动选到 `/dev/ttyUSB*` / `/dev/ttyACM*`。
+
+换行符由 `.gitattributes` 固定：`*.sh` / `*.py` / `Makefile` / `*.yml` 强制 LF
+（CRLF 的 `build.sh` 会让 Linux 上 bash 在 `set -e\r` 处直接秒退，CRLF 的 `Makefile`
+会报 `missing separator`），`*.bat` 强制 CRLF（cmd.exe 需要）。厂商 CMSIS 头保持原样，
+不会被批量重写。
+
+### 自检
+
+```bash
+make check        # = 编译 + 协议主机测试（与 CI 门禁一致）
+make hosttest     # 只跑 tests/protocol_host_test.c，用主机 gcc/clang
+```
+
+`make hosttest` 会自动在 `$(HOSTCC)` / `cc` / `gcc` / `clang` 里挑一个能真正执行的
+（Windows 上 Cygwin 的 `cc` 符号链接可能无法被 Make 调用，会自动跳过）。
 
 也可以直接用 Makefile 的参数切换型号：
 
@@ -31,7 +72,7 @@ make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 ```
 
 本机已验证：`arm-none-eabi-gcc 4.9.3`，默认 `x8`（64 KB）链接脚本下
-`text 34112 B / data 156 B / bss 2316 B`，`build/firmware.bin` 约 34 KB
+`text 35612 B / data 156 B / bss 2316 B`，`build/firmware.bin` 约 35 KB
 （含 4 套音效系数表、差异补丁、音量渐变与延迟解除静音）。**四套表齐全后 x6（32 KB）已放不下**，
 上板请用 `x8`；只有裁掉一两套表才回得去 x6。
 

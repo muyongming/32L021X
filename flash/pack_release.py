@@ -50,10 +50,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)                       # project root
 BASE = os.path.dirname(REPO)                       # parent of both projects
 
-TOOLS = os.path.join(REPO, "tools", "artery-openocd")
-OC_EXE = os.path.join(TOOLS, "bin-windows_amd64", "openocd.exe")
-OC_SCRIPTS = os.path.join(TOOLS, "scripts")
-UNIFIED_CFG = os.path.join(HERE, "at32l021.cfg")
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import toolchain  # noqa: E402  (shared OpenOCD resolver)
+
+TOOLS = toolchain.BUNDLE
+# The package ships the Windows OpenOCD because Flash.bat runs on the target
+# machine, which is a Windows box in this workflow.  Resolved through the shared
+# helper so a custom OPENOCD / a differently named bundle still works; None
+# (not a bogus path) when nothing is found, so the error message is actionable.
+OC_EXE = toolchain.find_openocd(required=False) or os.path.join(TOOLS, "bin-windows_amd64", "openocd.exe")
+OC_SCRIPTS = toolchain.SCRIPTS
+UNIFIED_CFG = toolchain.UNIFIED_CFG
 DIST = os.path.join(REPO, "dist")
 
 # Exactly what at32l021.cfg needs; the other 2.4 MB of scripts are not needed
@@ -455,6 +463,12 @@ def newest_source(root):
 
 
 def copy_tools(pkg):
+    if not os.path.isfile(OC_EXE):
+        raise SystemExit(
+            "找不到要打进包里的 OpenOCD：%s\n"
+            "发布包里的 Flash.bat 需要 Windows 版 openocd.exe。\n"
+            "把内置包解压到 tools/artery-openocd/（bin-windows_amd64/ 与 scripts/），\n"
+            "或临时指定 OPENOCD=C:\\path\\to\\openocd.exe 再运行本脚本。" % OC_EXE)
     tools = os.path.join(pkg, "tools")
     os.makedirs(tools, exist_ok=True)
     shutil.copy2(OC_EXE, os.path.join(tools, "openocd.exe"))

@@ -75,10 +75,77 @@ jobs:
             -o /tmp/protocol_host_test
           /tmp/protocol_host_test
 
+  scripts:
+    name: Scripts run on Linux
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # A CRLF build.sh / Makefile / *.py is fatal on Linux and invisible on
+      # Windows (where git, bash and make all tolerate it), so gate on it.
+      - name: Assert LF line endings on executed files
+        run: |
+          bad=$(grep -rlI $'\r' \
+                  Makefile build.sh \
+                  flash/*.sh flash/*.py *.py \
+                  .github/workflows/*.yml 2>/dev/null || true)
+          if [ -n "$bad" ]; then
+            echo "::error::CRLF found in files executed on Linux: $bad"
+            exit 1
+          fi
+          echo "LF check passed."
+
+      - name: Assert *.sh are executable
+        run: |
+          fail=0
+          for f in build.sh flash/*.sh; do
+            if [ ! -x "$f" ]; then echo "::error file=$f::not executable (chmod +x)"; fail=1; fi
+          done
+          exit $fail
+
+      - name: Shell syntax check
+        run: for f in build.sh flash/*.sh; do bash -n "$f"; done
+
+      - name: Install python deps
+        run: python3 -m pip install --quiet --upgrade pip pyserial
+
+      - name: Python compile check
+        run: python3 -m py_compile flash/*.py convert_eq.py
+
+      # --help exercises the imports, the shared OpenOCD resolver and argparse
+      # without touching hardware, which is the part that used to break.
+      - name: Python entry points --help
+        run: |
+          for f in flash/run_console.py flash/cli_test.py flash/eq_bench.py \
+                   flash/verify_all.py flash/debug_run.py flash/pack_release.py; do
+            echo "--- $f"
+            python3 "$f" --help > /dev/null
+          done
+          python3 convert_eq.py --help > /dev/null
+
+      - name: Help screens work without hardware or a toolchain
+        run: |
+          bash build.sh --help
+          bash flash/flash.sh --help
+
+      # build.sh must fail loudly (not silently) when the toolchain is missing:
+      # that is the CI path a first-time Linux user hits.
+      - name: build.sh reports a missing toolchain clearly
+        run: |
+          set +e
+          out=$(CROSS_COMPILE=definitely-not-here- bash build.sh 2>&1)
+          rc=$?
+          set -e
+          echo "$out"
+          [ "$rc" -ne 0 ] || { echo "::error::missing toolchain was not reported"; exit 1; }
+          echo "$out" | grep -q "not found" || { echo "::error::no diagnostic message"; exit 1; }
+
   release:
     name: Attach firmware to tag release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, host-test]
+    needs: [build, host-test, scripts]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -329,10 +329,17 @@ def discover_targets(args):
 
 
 def build(proj):
+    # make 优先（增量、依赖完整）；没有 make 的机器退回 build.sh（Windows 上装
+    # 的是 Git Bash 但没装 make，或者 Linux 最小镜像里没有 make，都会走这条）。
     make = shutil.which("make")
-    if not make:
-        return "make 不在 PATH，跳过编译"
-    p = subprocess.run([make, "-C", proj], stdout=subprocess.PIPE,
+    bash = shutil.which("bash")
+    if make:
+        cmd = [make]                      # runs in cwd=proj below
+    elif bash:
+        cmd = [bash, "build.sh", "x8"]    # build.sh cds to its own repo root
+    else:
+        return "make 与 bash 都不在 PATH，跳过编译"
+    p = subprocess.run(cmd, cwd=proj, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, text=True,
                        encoding="utf-8", errors="replace")
     if p.returncode != 0:

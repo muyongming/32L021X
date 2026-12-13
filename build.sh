@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Manual build fallback for machines without `make`.
+# Manual build fallback for machines without `make`, and the entry point the
+# Linux CI uses.  Works on Linux, macOS and Windows (Git Bash / MSYS2).
 # Usage: bash build.sh [AT32L021x4|x6|x8]
 set -e
 
@@ -7,12 +8,35 @@ DENSITY="${1:-x8}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-PREFIX="${PREFIX:-arm-none-eabi-}"
+# Help must work even without a toolchain installed.
+case "$DENSITY" in
+  -h|--help)
+    echo "usage: bash build.sh [x4|x6|x8]   (default x8; only x8/C8T7 fits today)"
+    exit 0
+    ;;
+esac
+
+# CROSS_COMPILE is the conventional name (it may carry a full path or a prefix);
+# PREFIX is kept for backwards compatibility.
+PREFIX="${CROSS_COMPILE:-${PREFIX:-arm-none-eabi-}}"
 CC="${PREFIX}gcc"
 OBJCOPY="${PREFIX}objcopy"
 SIZE="${PREFIX}size"
 
-DEVICE=AT32L021C8T7
+if ! command -v "$CC" >/dev/null 2>&1; then
+    cat >&2 <<EOF
+error: '$CC' not found.
+Install the GNU Arm Embedded toolchain and put its bin/ on PATH:
+  Windows : winget install Arm.GnuArmEmbeddedToolchain
+            (or the xPack / AT32 IDE bundle; then reopen the terminal)
+  Linux   : sudo apt-get install gcc-arm-none-eabi binutils-arm-none-eabi
+  macOS   : brew install --cask gcc-arm-embedded
+Or point CROSS_COMPILE at it, e.g.
+  CROSS_COMPILE=/opt/gcc-arm-none-eabi/bin/arm-none-eabi- bash build.sh
+EOF
+    exit 1
+fi
+
 case "$DENSITY" in
   x4) DEVICE=AT32L021C4T7 ;;
   x6) DEVICE=AT32L021C6T7 ;;

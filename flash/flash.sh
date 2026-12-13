@@ -22,9 +22,21 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-BUNDLED_OC="$ROOT/tools/artery-openocd/bin-windows_amd64/openocd.exe"
-BUNDLED_SCRIPTS="$ROOT/tools/artery-openocd/scripts"
+BUNDLE="$ROOT/tools/artery-openocd"
+BUNDLED_SCRIPTS="$BUNDLE/scripts"
 UNIFIED_CFG="$SCRIPT_DIR/at32l021.cfg"   # the only OpenOCD config
+
+# The bundled package may be extracted under any platform directory name, so
+# probe the usual layouts instead of assuming the Windows one.
+BUNDLED_CANDIDATES=(
+    "$BUNDLE/bin-windows_amd64/openocd.exe"
+    "$BUNDLE/bin-linux_x86_64/openocd"
+    "$BUNDLE/bin-linux_aarch64/openocd"
+    "$BUNDLE/bin-macos_x86_64/openocd"
+    "$BUNDLE/bin-macos_arm64/openocd"
+    "$BUNDLE/bin/openocd"
+    "$BUNDLE/bin/openocd.exe"
+)
 
 PROFILE=""
 ERASE_ONLY=0
@@ -62,10 +74,13 @@ find_openocd() {
 
     # Prefer the bundled Artery OpenOCD: it is known to contain the L021 flash
     # driver and matches the bundled scripts directory below.
-    if [[ -x "$BUNDLED_OC" ]]; then
-        printf '%s\n' "$BUNDLED_OC"
-        return
-    fi
+    local b
+    for b in "${BUNDLED_CANDIDATES[@]}"; do
+        if [[ -x "$b" ]]; then
+            printf '%s\n' "$b"
+            return
+        fi
+    done
 
     if command -v openocd >/dev/null 2>&1; then
         command -v openocd
@@ -81,13 +96,15 @@ find_openocd() {
         candidates+=("$AT32IDE_DIR/OpenOCD/bin/openocd.exe")
     fi
     candidates+=(
+        /opt/openocd/bin/openocd
+        /usr/local/bin/openocd
+        /opt/homebrew/bin/openocd
         /c/AT32IDE/OpenOCD/bin/openocd.exe
         /d/AT32IDE/OpenOCD/bin/openocd.exe
         "/c/Program Files/AT32IDE/OpenOCD/bin/openocd.exe"
         "/c/Program Files (x86)/AT32IDE/OpenOCD/bin/openocd.exe"
         /c/openocd/bin/openocd.exe
         /c/tools/openocd/bin/openocd.exe
-        /opt/openocd/bin/openocd
     )
 
     local c
@@ -100,9 +117,10 @@ find_openocd() {
 
     cat >&2 <<EOF
 error: OpenOCD not found.
-The bundled build should be at: $BUNDLED_OC
+Looked for a bundled build under: $BUNDLE/bin-*/
+                and for 'openocd' in PATH.
 Alternatively install an Artery OpenOCD build (AT32 IDE or ArteryTek/openocd
-fork), put it in PATH, or set OPENOCD=/path/to/openocd.exe (or AT32IDE_DIR).
+fork), put it in PATH, or set OPENOCD=/path/to/openocd(.exe) (or AT32IDE_DIR).
 Mainline OpenOCD does NOT support AT32L021 flash.
 EOF
     exit 2

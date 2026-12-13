@@ -1,12 +1,53 @@
-# Line endings are not cosmetic here: these files are executed on Linux CI.
+# Line endings are not cosmetic here: these files are executed on Linux CI and
+# on Git Bash / MSYS on Windows.
+#
 # A CRLF build.sh makes bash die on the very first line (`set: -e\r: invalid
-# option`) and the job fails in under a second, which is what happened to
-# 76c809b -> 2d50c87.  Windows checkouts are handled by git (eol=lf still
-# writes LF in the working tree, and bash/python on Windows read LF fine).
+# option`) and the job fails in under a second -- that is exactly what happened
+# to 76c809b.  A CRLF Makefile is just as fatal on Linux (`missing separator`),
+# and a CRLF *.py can fail to import under some Python 3 builds.
+#
+# `* -text` = "do not rewrite line endings behind my back".  The vendor CMSIS
+# headers in cmsis/ are CRLF and both gcc and clang accept that on every
+# platform, so normalising them would only produce a multi-thousand-line diff
+# the first time someone runs `git add --renormalize`.  Everything that MUST be
+# a specific flavour is listed explicitly below.
+* -text
+
+# --- executed on Linux: must be LF -----------------------------------------
 *.sh    text eol=lf
 *.py    text eol=lf
 *.yml   text eol=lf
 *.yaml  text eol=lf
 
-# Batch files are consumed by cmd.exe, which expects CRLF.
+# Build system: a CRLF Makefile is a hard error on Linux (`missing separator`),
+# and a CRLF linker script / OpenOCD cfg can corrupt string literals.
+Makefile    text eol=lf
+makefile    text eol=lf
+GNUmakefile text eol=lf
+*.mk        text eol=lf
+*.ld        text eol=lf
+*.cfg       text eol=lf
+*.s         text eol=lf
+*.S         text eol=lf
+
+# C sources / headers / docs
+*.c     text eol=lf
+*.h     text eol=lf
+*.md    text eol=lf
+*.txt   text eol=lf
+*.json  text eol=lf
+
+# --- consumed by cmd.exe: must be CRLF -------------------------------------
+# cmd.exe mis-parses LF-only batch files inside multi-line blocks (goto/if/`(`),
+# which shows up as "The system cannot find the batch label" or a silent exit.
 *.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
+
+# --- binary, never touch ---------------------------------------------------
+*.bin   binary
+*.hex   binary
+*.elf   binary
+*.pdf   binary
+*.zip   binary
+*.7z    binary

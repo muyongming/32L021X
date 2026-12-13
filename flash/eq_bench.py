@@ -21,13 +21,19 @@ import subprocess
 import sys
 import time
 
-import serial
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OC = os.path.join(REPO, "tools", "artery-openocd", "bin-windows_amd64", "openocd.exe")
-SCRIPTS = os.path.join(REPO, "tools", "artery-openocd", "scripts")
-CFG = os.path.join(REPO, "flash", "at32l021.cfg")
-IMAGE = os.path.join(REPO, "build", "firmware.elf")
+import toolchain
+
+toolchain.require_pyserial()
+import serial  # noqa: E402
+
+REPO = toolchain.REPO
+SCRIPTS = toolchain.SCRIPTS
+CFG = toolchain.UNIFIED_CFG
+IMAGE = toolchain.DEFAULT_IMAGE
 
 ORDER = ("std", "treble", "voice", "bypass")
 
@@ -45,11 +51,11 @@ def flash(args):
     except Exception:
         hold = None
 
-    cmd = [OC, "-s", SCRIPTS,
+    cmd = [toolchain.find_openocd(), "-s", SCRIPTS,
            "-f", os.path.join(SCRIPTS, "interface", "stlink.cfg"),
            "-c", "transport select hla_swd",
            "-c", "adapter speed %d" % args.speed,
-           "-c", "set image_path %s" % IMAGE.replace("\\", "/"),
+           "-c", "set image_path %s" % toolchain.image_arg(IMAGE),
            "-f", CFG]
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        text=True, errors="replace")

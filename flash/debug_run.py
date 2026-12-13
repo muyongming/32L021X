@@ -25,7 +25,6 @@ Requires Python 3 and pyserial (pip install pyserial).
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 import threading
@@ -33,12 +32,15 @@ import time
 from datetime import datetime
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # flash/ -> repo root
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
-DEFAULT_IMAGE = os.path.join(REPO, "build", "firmware.elf")
-BUNDLED_OC = os.path.join(REPO, "tools", "artery-openocd",
-                          "bin-windows_amd64", "openocd.exe")
-SCRIPTS = os.path.join(REPO, "tools", "artery-openocd", "scripts")
-UNIFIED_CFG = os.path.join(REPO, "flash", "at32l021.cfg")  # the only cfg
+import toolchain  # noqa: E402  (needs _HERE on sys.path first)
+
+DEFAULT_IMAGE = toolchain.DEFAULT_IMAGE
+SCRIPTS = toolchain.SCRIPTS
+UNIFIED_CFG = toolchain.UNIFIED_CFG  # the only cfg
 
 # Startup log markers printed by main.c / i2c.c / fs2105se.c / fs2105se_preset.c
 CHECKS = [
@@ -85,16 +87,8 @@ def resolve(path):
 
 
 def find_openocd():
-    oc = os.environ.get("OPENOCD")
-    if oc and os.path.isfile(oc):
-        return oc
-    if os.path.isfile(BUNDLED_OC):
-        return BUNDLED_OC
-    oc = shutil.which("openocd")
-    if oc:
-        return oc
-    raise RuntimeError("OpenOCD not found. Set OPENOCD=<path> or use the bundled "
-                       "tools/artery-openocd/bin-windows_amd64/openocd.exe")
+    """Bundled -> PATH -> usual install dirs, per the shared resolver."""
+    return toolchain.find_openocd()
 
 
 def pick_port(want):
@@ -135,7 +129,7 @@ def build_openocd_cmd(args, oc, image):
         # The cfg programs+verifies when image_path is set, then starts the app
         # from the flash vector table (a plain `reset run` lands in the ROM
         # bootloader and leaves the debug console silent).
-        cmd += ["-c", "set image_path %s" % image.replace("\\", "/")]
+        cmd += ["-c", "set image_path %s" % toolchain.image_arg(image)]
     cmd += ["-f", UNIFIED_CFG]  # cfg ends with shutdown
     return cmd
 

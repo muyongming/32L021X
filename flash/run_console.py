@@ -29,32 +29,40 @@ import sys
 import threading
 import time
 
-import serial
+# Running as `python flash/run_console.py` puts flash/ on sys.path already, but
+# `python -m flash.run_console` or an absolute invocation from another cwd does
+# not - add it explicitly so `import toolchain` always resolves.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OC = os.path.join(REPO, "tools", "artery-openocd", "bin-windows_amd64", "openocd.exe")
-SCRIPTS = os.path.join(REPO, "tools", "artery-openocd", "scripts")
-UNIFIED_CFG = os.path.join(REPO, "flash", "at32l021.cfg")  # the only cfg
-DEFAULT_IMAGE = os.path.join(REPO, "build", "firmware.elf")
+import toolchain
+
+toolchain.require_pyserial()
+import serial  # noqa: E402  (import after the dependency check for a clear error)
+
+REPO = toolchain.REPO
+SCRIPTS = toolchain.SCRIPTS
+UNIFIED_CFG = toolchain.UNIFIED_CFG   # the only cfg
+DEFAULT_IMAGE = toolchain.DEFAULT_IMAGE
 
 
 def build_openocd_cmd(args, image):
     """One cfg does it all: target + optional program + vector-table start."""
     iface = "stlink.cfg" if args.interface == "stlink" else "cmsis-dap.cfg"
     transport = "hla_swd" if args.interface == "stlink" else "swd"
-    if not os.path.isdir(SCRIPTS):
-        raise RuntimeError("OpenOCD scripts directory not found: %s" % SCRIPTS)
-    if not os.path.isfile(UNIFIED_CFG):
-        raise RuntimeError("Unified OpenOCD config not found: %s" % UNIFIED_CFG)
+    oc = toolchain.find_openocd()        # bundled -> PATH -> usual install dirs
+    toolchain.check_scripts()
+    toolchain.require_unified_cfg()
 
     cmd = [
-        OC, "-s", SCRIPTS,
+        oc, "-s", SCRIPTS,
         "-f", os.path.join(SCRIPTS, "interface", iface),
         "-c", "transport select %s" % transport,
         "-c", "adapter speed %d" % args.speed,
     ]
     if not args.no_flash:
-        cmd += ["-c", "set image_path %s" % image.replace("\\", "/")]
+        cmd += ["-c", "set image_path %s" % toolchain.image_arg(image)]
     cmd += ["-f", UNIFIED_CFG]  # cfg ends with shutdown
     return cmd
 
@@ -93,11 +101,18 @@ def detect_port(baud):
         print("[run] detected serial ports: %s" %
               ", ".join("%s (%s)" % (p.device, p.description) for p in ports))
         candidates = [p.device for p in ports]
-    else:
+    elif toolchain.IS_WINDOWS:
         # Some virtual COM drivers fail to enumerate; fall back to probing the
         # standard COM numbering so auto-detect still works in that case.
+        # (Only meaningful on Windows - on Linux the device names are
+        # /dev/ttyUSB0, /dev/ttyACM0, ... and cannot be guessed this way.)
         print("[run] enumeration returned no ports - probing COM1..COM256.")
         candidates = ["COM%d" % i for i in range(1, 257)]
+    else:
+        print("[run] enumeration returned no ports - checking /dev/ttyUSB*, /dev/ttyACM*.")
+        import glob
+        candidates = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")
+                            + glob.glob("/dev/tty.usb*"))
 
     for device in candidates:
         try:
@@ -107,7 +122,7 @@ def detect_port(baud):
             return device
         except (serial.SerialException, OSError):
             continue
-    print("[run] no openable COM port found - close your serial monitor or check the cable.")
+    print("[run] no openable serial port found - close your serial monitor or check the cable.")
     return None
 
 
