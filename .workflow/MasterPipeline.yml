@@ -29,9 +29,13 @@ stages:
             # 真正的严格模式在 ci/linux.sh 里（bash + set -euo pipefail）。
             set -eu
 
-            # build@gcc 基于 Ubuntu 20.04，补上 ARM 交叉工具链与打包工具
-            apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            # build@gcc 基于 Ubuntu 20.04，补上 ARM 交叉工具链与打包工具。
+            # 官方镜像一般直接以 root 运行；若哪天换成普通用户，有 sudo 就带上，
+            # 免得第一次运行卡在 E: Could not open lock file /var/lib/dpkg/lock。
+            SUDO=""
+            if command -v sudo >/dev/null 2>&1; then SUDO=sudo; fi
+            $SUDO apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y --no-install-recommends \
               gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi \
               make zip python3
             arm-none-eabi-gcc --version | head -n 1
