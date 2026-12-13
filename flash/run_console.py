@@ -51,7 +51,7 @@ def build_openocd_cmd(args, image):
     """One cfg does it all: target + optional program + vector-table start."""
     iface = "stlink.cfg" if args.interface == "stlink" else "cmsis-dap.cfg"
     transport = "hla_swd" if args.interface == "stlink" else "swd"
-    oc = toolchain.find_openocd()        # bundled -> PATH -> usual install dirs
+    oc = toolchain.ensure_openocd()      # $OPENOCD -> bundled -> PATH -> download
     toolchain.check_scripts()
     toolchain.require_unified_cfg()
 

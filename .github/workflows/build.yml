@@ -89,6 +89,10 @@ jobs:
   scripts:
     name: Scripts run on Linux
     runs-on: ubuntu-latest
+    env:
+      # The shared resolver downloads the Artery OpenOCD bundle when nothing is
+      # installed; CI must stay offline and just prove the fallback is clean.
+      OPENOCD_NO_DOWNLOAD: "1"
 
     steps:
       - name: Checkout repository
@@ -140,6 +144,23 @@ jobs:
         run: |
           bash build.sh --help
           bash flash/flash.sh --help
+
+      # A machine with no OpenOCD (this runner) must fail with a readable
+      # message and rc=1, never a traceback - and must not start a download
+      # (the job-level OPENOCD_NO_DOWNLOAD=1 forbids it).
+      - name: OpenOCD helper degrades cleanly when nothing is installed
+        run: |
+          set +e
+          python3 flash/get_openocd.py --check > /tmp/oc.out 2> /tmp/oc.err
+          rc=$?
+          cat /tmp/oc.err
+          if [ "$rc" = "0" ]; then
+            echo "system OpenOCD present on this runner - nothing to check"
+            exit 0
+          fi
+          test "$rc" = "1" || { echo "::error::expected rc=1, got $rc"; exit 1; }
+          grep -q "OpenOCD" /tmp/oc.err || { echo "::error::no actionable message"; exit 1; }
+          ! grep -qi "Traceback" /tmp/oc.err || { echo "::error::traceback leaked"; exit 1; }
 
       # build.sh must fail loudly (not silently) when the toolchain is missing:
       # that is the CI path a first-time Linux user hits.

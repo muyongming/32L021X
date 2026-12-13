@@ -13,10 +13,16 @@
 #   DRY_RUN=1 bash flash/flash.sh stlink     # print command only
 #
 # Environment:
-#   OPENOCD        path/name of OpenOCD executable (auto-detected if unset)
-#   OPENOCD_SPEED  SWD clock in kHz (default 400)
-#   IMAGE          firmware image (default build/firmware.elf)
-#   DRY_RUN        set to 1 to print the command without flashing
+#   OPENOCD              path/name of OpenOCD executable (highest priority)
+#   OPENOCD_NO_DOWNLOAD  1 = never download, only look locally
+#   OPENOCD_URL          override the download URL (mirror / intranet)
+#   OPENOCD_SPEED        SWD clock in kHz (default 400)
+#   IMAGE                firmware image (default build/firmware.elf)
+#   DRY_RUN              set to 1 to print the command without flashing
+#
+# OpenOCD lookup order: $OPENOCD -> bundled tools/artery-openocd -> PATH ->
+# usual install dirs -> auto-download into tools/artery-openocd (via
+# flash/get_openocd.py, skipped when OPENOCD_NO_DOWNLOAD/OPENOCD_OFFLINE is 1).
 
 set -euo pipefail
 
@@ -30,8 +36,12 @@ UNIFIED_CFG="$SCRIPT_DIR/at32l021.cfg"   # the only OpenOCD config
 # probe the usual layouts instead of assuming the Windows one.
 BUNDLED_CANDIDATES=(
     "$BUNDLE/bin-windows_amd64/openocd.exe"
+    "$BUNDLE/bin-windows_x86/openocd.exe"
     "$BUNDLE/bin-linux_x86_64/openocd"
     "$BUNDLE/bin-linux_aarch64/openocd"
+    "$BUNDLE/bin-linux_armv7l/openocd"
+    "$BUNDLE/bin-darwin_x86_64/openocd"
+    "$BUNDLE/bin-darwin_arm64/openocd"
     "$BUNDLE/bin-macos_x86_64/openocd"
     "$BUNDLE/bin-macos_arm64/openocd"
     "$BUNDLE/bin/openocd"
@@ -56,6 +66,40 @@ Examples:
   bash flash/flash.sh daplink
   bash flash/flash.sh stlink --image build/firmware.bin
 EOF
+}
+
+# Last resort: fetch the Artery build with the shared Python helper.  tools/ is
+# git-ignored, so a fresh clone has no bundled OpenOCD until this runs once.
+auto_download() {
+    if [[ "${OPENOCD_NO_DOWNLOAD:-}" =~ ^(1|true|yes|on)$ ||
+          "${OPENOCD_OFFLINE:-}" =~ ^(1|true|yes|on)$ ]]; then
+        echo "hint: OpenOCD auto-download disabled (OPENOCD_NO_DOWNLOAD/OPENOCD_OFFLINE)" >&2
+        return 1
+    fi
+    local helper="$SCRIPT_DIR/get_openocd.py"
+    if [[ ! -f "$helper" ]]; then
+        echo "hint: $helper missing - cannot auto-download OpenOCD" >&2
+        return 1
+    fi
+    local py="" c
+    for c in python3 python py; do
+        if command -v "$c" >/dev/null 2>&1; then
+            py="$c"
+            break
+        fi
+    done
+    if [[ -z "$py" ]]; then
+        echo "hint: no python found - cannot auto-download OpenOCD" >&2
+        return 1
+    fi
+
+    local out
+    if out="$(cd "$ROOT" && "$py" "$helper")" && [[ -n "$out" && -x "$out" ]]; then
+        printf '%s\n' "$out"
+        return 0
+    fi
+    echo "hint: OpenOCD download failed (see log above); or export OPENOCD=/path/to/openocd" >&2
+    return 1
 }
 
 find_openocd() {
@@ -115,12 +159,21 @@ find_openocd() {
         fi
     done
 
+    # Nothing usable anywhere: download the Artery build into tools/ once.
+    local dl
+    if dl="$(auto_download)"; then
+        printf '%s\n' "$dl"
+        return
+    fi
+
     cat >&2 <<EOF
 error: OpenOCD not found.
 Looked for a bundled build under: $BUNDLE/bin-*/
-                and for 'openocd' in PATH.
-Alternatively install an Artery OpenOCD build (AT32 IDE or ArteryTek/openocd
-fork), put it in PATH, or set OPENOCD=/path/to/openocd(.exe) (or AT32IDE_DIR).
+                'openocd' in PATH, the usual install dirs, and tried to
+                download it (blocked by OPENOCD_NO_DOWNLOAD or no network).
+Alternatively set OPENOCD=/path/to/openocd(.exe) (or AT32IDE_DIR), or run
+  python flash/get_openocd.py
+to fetch the Artery build manually.
 Mainline OpenOCD does NOT support AT32L021 flash.
 EOF
     exit 2

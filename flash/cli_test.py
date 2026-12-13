@@ -49,7 +49,7 @@ def flash_and_reset(args):
     transport = "hla_swd" if args.interface == "stlink" else "swd"
     img = toolchain.image_arg(IMAGE)
     cmd = [
-        toolchain.find_openocd(), "-s", SCRIPTS,
+        toolchain.ensure_openocd(), "-s", SCRIPTS,
         "-f", os.path.join(SCRIPTS, "interface", iface),
         "-c", "transport select %s" % transport,
         "-c", "adapter speed %d" % args.speed,
