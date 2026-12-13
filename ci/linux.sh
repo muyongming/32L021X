@@ -15,7 +15,8 @@
 #                      --help screens, OpenOCD fallback, missing-toolchain guard
 #   hosttest           build + run the EA038 protocol test with the host compiler
 #   build   [density]  build.sh, then make, and print the firmware size
-#   package [density]  build, then collect artifacts/<density> and a zip
+#   package [density]  build, then collect artifacts/<density>, a flash zip and
+                     the ready-to-flash release package from pack_release.py
 #   all     [density]  check + hosttest + package
 set -euo pipefail
 
@@ -262,8 +263,25 @@ with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(path, os.path.relpath(path, src))
 PY
     fi
+    # The ready-to-flash release package (firmware + Flash.bat + README + the
+    # target cfg).  A CI runner has no tools/artery-openocd -- tools/ is
+    # gitignored and the job runs with OPENOCD_NO_DOWNLOAD=1 -- so it asks for
+    # --no-tools; a developer machine with the bundle present gets the full
+    # one-click package instead.  Same script either way, so the two never drift.
+    local rel="AT32L021_FW_$density"
+    local -a packargs=(--no-build --name "$rel")
+    if [ -f tools/artery-openocd/bin-windows_amd64/openocd.exe ] || \
+       [ -f tools/artery-openocd/bin/openocd.exe ]; then
+        echo "release: 内置 OpenOCD 存在，打完整包（含 tools/）"
+    else
+        packargs+=(--no-tools)
+        echo "release: 无内置 Windows OpenOCD，打 --no-tools 包（不含 tools/）"
+    fi
+    "$py" flash/pack_release.py "${packargs[@]}" | tail -5
+    cp -f "dist/$rel.zip" artifacts/
+
     ls -l artifacts "$dir"
-    echo "package: PASS ($zipname)"
+    echo "package: PASS ($zipname, $rel.zip)"
 }
 
 usage() {
@@ -274,7 +292,8 @@ usage: bash ci/linux.sh <command> [args]
                      --help screens, OpenOCD fallback, missing-toolchain guard
   hosttest           build + run the EA038 protocol test with the host compiler
   build   [density]  build.sh, then make, and print the firmware size
-  package [density]  build, then collect artifacts/<density> and a zip
+  package [density]  build, then collect artifacts/<density>, a flash zip and
+                     the ready-to-flash release package from pack_release.py
   all     [density]  check + hosttest + package
 
 density defaults to x8 (C8T7, 64K).  Only x8 fits today.

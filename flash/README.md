@@ -199,9 +199,15 @@ flash\pack_release.bat                 rem 编译 + 打包 + 出 zip
 flash\pack_release.bat --no-build      rem 直接用现有 build\ 打包
 flash\pack_release.bat --both          rem 裸机 + RT-Thread 两套固件放同一个包
 flash\pack_release.bat --name fw_v1.2  rem 自定义包名
+flash\pack_release.bat --no-tools      rem 不打进 OpenOCD（CI 用，见下）
 ```
 
 产物：`dist\AT32L021_FW_<时间>.zip`（约 1.9 MB / 24 个文件，单固件包）。
+
+`--no-tools` 用于没有 Windows 版 `openocd.exe` 的机器（CI runner）：包内仍有一键
+`Flash.bat`、固件和 `at32l021.cfg`，但不含 `tools/openocd.exe` 与 `tools/scripts/`，
+改附一份 `tools/README.txt` 说明如何补齐。CI 因此能出包而不联网下载工具链
+（20 个文件，约 0.15 MB）；开发机上工具链齐备时同一个脚本自动打完整包。
 
 ```
 AT32L021_FW_.../

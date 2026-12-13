@@ -96,7 +96,7 @@ make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 - **编译矩阵**：只构建 `x8`（64 KB）。四套系数表齐全后固件 `text+rodata` 约 35.7 KB，`x6`（32 KB）会溢 3.0 KB、`x4`（16 KB）完全放不下，放进矩阵只会永远红；Ubuntu runner 通过 apt 安装 `gcc-arm-none-eabi` 等工具链。
 - **单一入口**：所有 job 都只调 `ci/linux.sh`（`check` / `hosttest` / `package`），Gitee Go 侧调同一个文件——两边各写一套命令正是之前 CI 连红的根因（`build.sh` 手写源文件列表漏文件、host test 缺 UART 桩）。
 - **协议测试**：`ci/linux.sh hosttest` 在主机 gcc 下编译并运行 `tests/protocol_host_test.c`（带 `-Werror`），覆盖帧解析、校验错、未知命令、噪声重同步、多字节发送等用例。
-- **固件产物**：打包为 `at32l021-x8-flash.zip` 上传为 Artifacts（保留 30 天），在对应 Actions 运行页面下载。
+- **固件产物**：两个 zip 一起上传为 Artifacts（保留 30 天）——`at32l021-x8-flash.zip` 是 `firmware.elf/.bin/.hex` + 烧录脚本，`AT32L021_FW_x8.zip` 是 `flash/pack_release.py` 出的一键烧录包（双击 `Flash.bat` 即可升级）。在对应 Actions 运行页面下载。
 - **产物包内容**：`firmware.elf/.bin/.hex` + `FLASH.md`（烧录说明）+ `flash/`（DAP-Link/ST-Link 烧录脚本、OpenOCD 目标配置），下载解压后即可直接烧录，无需回到源码仓库。
 - **打 Tag 发布**：推送 `v1.0` 这类 tag 时，编译和测试通过后自动创建 Release，并把 zip 产物包作为附件上传。
 - 重复 push 同一分支时，旧的运行会被 `concurrency` 自动取消，只保留最新一次。
@@ -113,7 +113,8 @@ make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 - **构建**：`build@gcc` 插件基于 Ubuntu 20.04，在命令中安装 `gcc-arm-none-eabi`、newlib-nano、`make`、`zip`，然后执行 `bash ci/linux.sh all x8`——与 GitHub Actions 完全相同的检查：LF 换行/可执行位/`bash -n`/`py_compile`/`--help`/OpenOCD 缺失时干净报错/`build.sh` 缺工具链报错，再跑主机协议测试，最后用 `build.sh` 与 `make` 各编一遍并打包。
 - **不联网**：`OPENOCD_NO_DOWNLOAD=1`，CI 只验证「没有 OpenOCD 时给出可操作提示」，不会去下载工具；`--help` 也不再要求装 pyserial（依赖延迟到真正开串口时才检查）。
 - **注意**：Gitee Go 每个 step 是独立容器，`apt` 装的工具链不会留到下一个 step，所以安装与编译必须在同一个 step 内完成。
-- **产物包**：`artifacts/x8/` 含 `firmware.elf/.bin/.hex` + `FLASH.md` + `flash/`（烧录脚本与 OpenOCD 配置），并额外生成 `at32l021-x8-flash.zip`，开箱即可烧录。
+- **产物包**：`artifacts/x8/` 含 `firmware.elf/.bin/.hex` + `FLASH.md` + `flash/`（烧录脚本与 OpenOCD 配置），`at32l021-x8-flash.zip` 是它的压缩版；`AT32L021_FW_x8.zip` 由 `flash/pack_release.py` 生成，是给同事升级用的开箱即烧包（`Flash.bat` + `firmware/` + `at32l021.cfg` + `MANIFEST.txt`）。
+- **CI 里的包不带 OpenOCD**：`tools/artery-openocd` 不进 git，CI 也不联网下载，所以流水线用 `pack_release.py --no-tools` 出包（20 文件，约 0.15 MB），包内 `tools/README.txt` 说明如何补齐；开发机上工具链齐备时同一个脚本会打出完整包（24 文件，约 1.9 MB，含 `openocd.exe`）。
 - **制品**：`publish@general_artifacts` 把整个 `artifacts/` 上传到默认制品库 `at32l021_rtthread_firmware`，可在 Gitee Go「发布记录」下载。制品名只用小写字母、数字和下划线：带连字符时平台生成下载地址会出错（实测 `my-app` 取到的是 `app`），表现为日志里 `uploaded successfully!` 紧跟 `get artifact download url fail!`；两个工程也不能同名，因为两个分支共用同一个仓库的默认制品库。
 - **若制品库本身不可用**：报同一个错说明是平台侧问题，删掉 `publish_firmware` 这一步即可（编译与测试不受影响）——固件 zip 仍以构建产物暂存 7 天，可从流水线运行详情页下载，GitHub Actions 侧另有保留 30 天的长期产物。
 - 两份 CI 配置并存互不干扰：GitHub 不执行 `.workflow/`，Gitee 也不执行 `.github/`。
