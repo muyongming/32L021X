@@ -401,11 +401,15 @@ def image_arg(path):
 
 
 def require_pyserial():
-    """统一的依赖缺失提示：直接抛 SystemExit，避免一串 traceback。"""
+    """统一的依赖缺失提示：直接抛 SystemExit，避免一串 traceback。
+
+    返回 serial 模块本身，调用方可以延迟到真正开串口时再导入
+    （`--help` 不该因为没装 pyserial 就失败）。
+    """
     try:
-        import serial  # noqa: F401
+        import serial
         from serial.tools import list_ports  # noqa: F401
-        return
+        return serial
     except ImportError:
         raise SystemExit(
             "需要 pyserial：\n"
