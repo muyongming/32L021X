@@ -62,10 +62,18 @@ stages:
             path:
               - ./artifacts
 
+      # 制品名只用小写字母/数字/下划线。Gitee Go 的制品名允许字母数字下划线和
+      # 连字符，但带连字符时生成下载地址会出错（实测名 my-app 取到的地址是 app），
+      # 眼前这条 “uploaded successfully!” 紧接着 “get artifact download url fail!”
+      # 就是取不到地址，所以这里避开连字符。两个工程也不能用同一个制品名 ——
+      # 两个分支共用同一个仓库的默认制品库，同名会互相覆盖。
+      #
+      # 若制品库本身不可用（平台侧问题），删掉下面这一步即可：固件 zip 仍会随
+      # 构建产物暂存 7 天，可从流水线运行详情页下载，GitHub Actions 侧另有长期产物。
       - step: publish@general_artifacts
         name: publish_firmware
         displayName: 上传固件制品
         dependArtifact: FIRMWARE_BINARIES
         artifactRepository: default
-        artifactName: at32l021-firmware
+        artifactName: at32l021_firmware
         dependsOn: build_firmware
