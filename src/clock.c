@@ -244,8 +244,10 @@ void clock_config(clock_profile_t profile)
         case CLOCK_PROFILE_HICK48:
             ldo_1v2_enable();
             flash_wait_set(HICK_VALUE * 6U);
-            /* Set dividers first: APB1 is 6 MHz, so I2C2 timing stays in range. */
-            clock_ahb_apb_set(CRM_AHB_DIV_1, CRM_APB1_DIV_8, CRM_APB2_DIV_1);
+            /* APB1 = HCLK = 48 MHz: I2C2 has no independent clock source on
+             * this part, and 1 MHz SCL needs PCLK1 >= 10 MHz.  CLKCTRL is
+             * recalculated from this frequency by i2c2_init(). */
+            clock_ahb_apb_set(CRM_AHB_DIV_1, CRM_APB1_DIV_1, CRM_APB2_DIV_1);
             CRM->misc2_bit.hick_to_sclk = 1U;
             break;
 
@@ -257,7 +259,7 @@ void clock_config(clock_profile_t profile)
             {
             }
             flash_wait_set(HICK_VALUE * 6U);
-            clock_ahb_apb_set(CRM_AHB_DIV_1, CRM_APB1_DIV_8, CRM_APB2_DIV_1);
+            clock_ahb_apb_set(CRM_AHB_DIV_1, CRM_APB1_DIV_1, CRM_APB2_DIV_1);
             switch_to(CRM_SCLK_PLL);
             break;
 

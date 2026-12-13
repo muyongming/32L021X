@@ -17,7 +17,8 @@ typedef enum
     AMP_EQ_BASS_BOOST,
     AMP_EQ_TREBLE_BOOST,
     AMP_EQ_VOICE,
-    AMP_EQ_GENTLE
+    AMP_EQ_GENTLE,
+    AMP_EQ_BYPASS      /* default (unprocessed) EQ set, EA038 0x20 */
 } amp_eq_t;
 
 typedef enum

@@ -23,6 +23,7 @@ LD_SCRIPT="linker/AT32L021${DENSITY}_FLASH.ld"
 
 CFLAGS="-mcpu=cortex-m0plus -mthumb -std=gnu11 -Os -g \
   -ffunction-sections -fdata-sections -Wall -Wextra \
+  -Wno-old-style-declaration \
   -D${DEVICE} -Icmsis -Isrc"
 AFLAGS="-mcpu=cortex-m0plus -mthumb -c"
 LDFLAGS="-mcpu=cortex-m0plus -mthumb -T${LD_SCRIPT} \
@@ -31,7 +32,8 @@ LDFLAGS="-mcpu=cortex-m0plus -mthumb -T${LD_SCRIPT} \
 mkdir -p build
 rm -f build/*.o build/firmware.elf build/firmware.bin build/firmware.hex
 
-for f in system_at32l021 main clock uart i2c protocol commands amp fs2105se syscalls; do
+for f in system_at32l021 main clock uart i2c protocol commands amp fs2105se fs2105se_preset \
+         fs_preset_set fs_preset_std fs_preset_treble fs_preset_voice syscalls debug_cli; do
   src="cmsis/$f.c"
   [ -f "$src" ] || src="src/$f.c"
   $CC $CFLAGS -c "$src" -o "build/$f.o"

@@ -6,3 +6,9 @@ artifacts/
 *.7z
 *.zip
 *.swp
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+**tools/**
