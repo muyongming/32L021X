@@ -348,12 +348,45 @@ def scripts_available():
     return os.path.isdir(SCRIPTS)
 
 
-def check_scripts():
-    if not scripts_available():
-        raise RuntimeError(
-            "OpenOCD scripts 目录不存在：%s\n"
-            "跑一次 `python flash/get_openocd.py` 会自动下载（含 scripts）；"
-            "若用系统 OpenOCD，请让 OPENOCD 指向其 bin 目录下的可执行文件。" % SCRIPTS)
+def scripts_for(exe=None):
+    """OpenOCD 脚本目录（`-s` 参数）：内置优先，其次相对于可执行文件。
+
+    用 OPENOCD 指向别人装的 Artery 版时，它的 scripts 往往不在 tools/ 下，
+    而是在 `bin-<platform>/../scripts` 或 `share/openocd/scripts`，按这几种
+    布局找一遍。都没有就返回 None（此时不加 -s，交给 OpenOCD 自己的默认搜索路径）。
+    """
+    cands = [SCRIPTS]
+    if exe:
+        d = os.path.dirname(os.path.abspath(exe))
+        cands += [
+            os.path.join(d, "scripts"),
+            os.path.join(d, os.pardir, "scripts"),
+            os.path.join(d, os.pardir, "share", "openocd", "scripts"),
+            os.path.join(d, os.pardir, os.pardir, "share", "openocd", "scripts"),
+        ]
+    for cand in cands:
+        cand = os.path.normpath(cand)
+        if os.path.isfile(os.path.join(cand, "interface", "stlink.cfg")):
+            return cand
+    return None
+
+
+def scripts_dir(exe=None, required=True):
+    """同 scripts_for()，找不到时按 required 抛错。"""
+    found = scripts_for(exe)
+    if found:
+        return found
+    if not required:
+        return None
+    raise RuntimeError(
+        "OpenOCD 脚本目录不存在：%s\n"
+        "跑一次 `python flash/get_openocd.py --force` 重新拉取（含 scripts）；"
+        "若用系统/自装的 OpenOCD，请把 OPENOCD 指向其 bin 目录下、与 scripts/ 同级的可执行文件。" % SCRIPTS)
+
+
+def check_scripts(exe=None):
+    """兼容旧调用：确保能拿到脚本目录（找不到就抛错）。"""
+    return scripts_dir(exe)
 
 
 def require_unified_cfg():

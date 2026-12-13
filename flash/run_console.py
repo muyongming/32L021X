@@ -52,12 +52,12 @@ def build_openocd_cmd(args, image):
     iface = "stlink.cfg" if args.interface == "stlink" else "cmsis-dap.cfg"
     transport = "hla_swd" if args.interface == "stlink" else "swd"
     oc = toolchain.ensure_openocd()      # $OPENOCD -> bundled -> PATH -> download
-    toolchain.check_scripts()
+    scripts = toolchain.scripts_dir(oc)  # bundled first, else next to openocd
     toolchain.require_unified_cfg()
 
     cmd = [
-        oc, "-s", SCRIPTS,
-        "-f", os.path.join(SCRIPTS, "interface", iface),
+        oc, "-s", scripts,
+        "-f", os.path.join(scripts, "interface", iface),
         "-c", "transport select %s" % transport,
         "-c", "adapter speed %d" % args.speed,
     ]

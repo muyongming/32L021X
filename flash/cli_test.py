@@ -48,9 +48,11 @@ def flash_and_reset(args):
     iface = "stlink.cfg" if args.interface == "stlink" else "cmsis-dap.cfg"
     transport = "hla_swd" if args.interface == "stlink" else "swd"
     img = toolchain.image_arg(IMAGE)
+    oc = toolchain.ensure_openocd()
+    scripts = toolchain.scripts_dir(oc)
     cmd = [
-        toolchain.ensure_openocd(), "-s", SCRIPTS,
-        "-f", os.path.join(SCRIPTS, "interface", iface),
+        oc, "-s", scripts,
+        "-f", os.path.join(scripts, "interface", iface),
         "-c", "transport select %s" % transport,
         "-c", "adapter speed %d" % args.speed,
         "-c", "set image_path %s" % img,

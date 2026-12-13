@@ -230,10 +230,23 @@ if [[ ! -f "$UNIFIED_CFG" ]]; then
 fi
 
 # Bundle scripts only supply the standard interface/*.cfg files; the target
-# definition now comes from UNIFIED_CFG, never from scripts/target/.
+# definition now comes from UNIFIED_CFG, never from scripts/target/.  When the
+# OpenOCD came from $OPENOCD / PATH, its scripts usually sit next to the binary
+# (bin-<platform>/../scripts or share/openocd/scripts), so look there too.
+SCRIPTS_DIR=""
+OC_DIR="$(dirname "${OC//\\//}")"   # tolerate Windows-style OPENOCD=C:\...\openocd.exe
+for cand in "$BUNDLED_SCRIPTS" \
+            "$OC_DIR/scripts" \
+            "$OC_DIR/../scripts" \
+            "$OC_DIR/../share/openocd/scripts"; do
+    if [[ -f "$cand/interface/stlink.cfg" ]]; then
+        SCRIPTS_DIR="$cand"
+        break
+    fi
+done
 SCRIPTS_ARG=()
-if [[ -d "$BUNDLED_SCRIPTS" ]]; then
-    SCRIPTS_ARG=(-s "$BUNDLED_SCRIPTS")
+if [[ -n "$SCRIPTS_DIR" ]]; then
+    SCRIPTS_ARG=(-s "$SCRIPTS_DIR")
 fi
 
 if [[ "$PROFILE" == "stlink" ]]; then
