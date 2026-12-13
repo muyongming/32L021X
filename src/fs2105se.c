@@ -270,6 +270,12 @@ static void fs_set_mute(uint8_t mute)
 {
     uint16_t value = mute ? FS_SYS_MUTE : FS_SYS_PLAY;
 
+    if (mute != 0U)
+    {
+        /* A new MUTE overrides a deferred unmute. */
+        fs2105se_unmute_cancel();
+    }
+
     if (!mute)
     {
         /* UNMUTE is the "make sure sound can come out" path: fully restore
@@ -297,10 +303,32 @@ static void fs_set_mute(uint8_t mute)
         }
     }
 
+    /* UNMUTE coming out of MUTE: remember the host's volume, then restore it
+     * with a fade after PLAY so the music swells in instead of popping. */
+    if ((mute == 0U) && (amp_get_state() == AMP_STATE_MUTE))
+    {
+        (void)fs2105se_volume_capture();
+        /* Do not switch PLAY on yet: the host usually follows UNMUTE with an EQ
+         * command inside the same burst (31 ms on the reference remote), and
+         * playing for a few milliseconds only to be cut by the load is exactly
+         * the click we are trying to remove.  Arm a countdown instead; the
+         * main loop (amp_poll) or the EQ load itself finishes it.  The state
+         * is reported as PLAYING so the host sees the command accepted. */
+        if (fs2105se_unmute_defer() != 0)
+        {
+            amp_set_state(AMP_STATE_PLAYING);
+            return;
+        }
+    }
+
     if (fs2105se_reg_write16(FS_REG_SYSCTRL, value) == I2C_OK)
     {
         board_delay_ms(30U);   /* FAE amp_on/amp_off mode settle */
         amp_set_state(mute ? AMP_STATE_MUTE : AMP_STATE_PLAYING);
+        if (mute == 0U)
+        {
+            (void)fs2105se_volume_fade_in();   /* no-op unless armed above */
+        }
     }
     else
     {
@@ -312,6 +340,9 @@ static void fs_set_mute(uint8_t mute)
 
 static void fs_sleep(void)
 {
+    /* Sleep overrides a deferred unmute: do not let the poll timer switch the
+     * chip back to PLAY after it has been powered down. */
+    fs2105se_unmute_cancel();
     /* Datasheet: wait ~30 ms after entering power-down before removing SDZ. */
     fs_wr_checked("sleep power-down", FS_REG_SYSCTRL, FS_SYS_POWER_DOWN);
     board_delay_ms(30U);
@@ -325,6 +356,9 @@ static void fs_sleep(void)
 
 static void fs_bypass(uint8_t on)
 {
+    /* BYPASS leaves through an EQ load / an explicit PLAY below; either way
+     * the deferred unmute is resolved here, not by the poll timer. */
+    fs2105se_unmute_cancel();
     if (on)
     {
         /* BYPASS = play with the default (unprocessed) EQ parameter set.
@@ -345,7 +379,14 @@ static void fs_bypass(uint8_t on)
 
 static void fs_init(void)
 {
+    fs2105se_unmute_cancel();
     fs2105se_init();
+}
+
+static void fs_poll(void)
+{
+    /* Finish a deferred unmute once the host stops sending commands. */
+    fs2105se_unmute_poll();
 }
 
 static const amp_ops_t fs2105se_ops =
@@ -354,7 +395,8 @@ static const amp_ops_t fs2105se_ops =
     .set_eq   = fs_set_eq,
     .sleep    = fs_sleep,
     .bypass   = fs_bypass,
-    .init     = fs_init
+    .init     = fs_init,
+    .poll     = fs_poll
 };
 
 const amp_ops_t *fs2105se_ops_get(void)
@@ -366,6 +408,7 @@ void fs2105se_init(void)
 {
     /* Make sure EA038 command handlers use this backend. */
     amp_ops_install(&fs2105se_ops);
+    fs2105se_unmute_cancel();   /* fresh init: no unmute can be outstanding */
     fs_powered_down = 0U;   /* SDZ will be driven high below */
 
     fs_pdn_init();

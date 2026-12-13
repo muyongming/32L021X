@@ -120,6 +120,7 @@ int main(void)
         /* Debug CLI on USART1 + EA038 parser on USART2. */
         cli_poll();
         proto_poll();
+        amp_poll();   /* deferred unmute: finish once the host is idle */
 
         board_gpio_toggle(LED_PORT, LED_PIN);
         board_delay_ms(20U);

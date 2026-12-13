@@ -27,7 +27,7 @@
  * preset, but with more margin against a NACK on a long/loaded bus.
  * Override with -DI2C2_SPEED_HZ=..., or at run time with `i2cspeed <hz>`. */
 #ifndef I2C2_SPEED_HZ
-#define I2C2_SPEED_HZ   400000U
+#define I2C2_SPEED_HZ   1000000U
 #endif
 #define I2C2_SPEED_MIN_HZ   100000U
 #define I2C2_SPEED_MAX_HZ   1000000U

@@ -30,8 +30,10 @@ bash build.sh x6          # 32 KB Flash
 make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 ```
 
-本机已验证：`arm-none-eabi-gcc 4.9.3`，输出约 `text 12380 B / data 132 B / bss 1628 B`，
-`build/firmware.bin` 约 32 KB（含 4 套音效系数表与 DEVID 读取）。
+本机已验证：`arm-none-eabi-gcc 4.9.3`，默认 `x8`（64 KB）链接脚本下
+`text 34112 B / data 156 B / bss 2316 B`，`build/firmware.bin` 约 34 KB
+（含 4 套音效系数表、差异补丁、音量渐变与延迟解除静音）。**四套表齐全后 x6（32 KB）已放不下**，
+上板请用 `x8`；只有裁掉一两套表才回得去 x6。
 
 ## GitHub Actions 自动编译
 
@@ -220,15 +222,15 @@ MCU -> HOST : FF 55 |  STATUS_ID | LEN | DATA[LEN] | CHECK_SUM
   切换时若目标表与芯片现有数据完全相同，会跳过整片重载（日志 `[FS] EQ VOICE same as STD, no reload`）；
   数据不同时只写差异：逐字比较后按连续差异段推送（每段一次 `DACEQA` + 数据口连续写），
   控制寄存器表三份导出相同则整段跳过，日志形如 `[FS] patch OK: 62 word(s), 34 run(s) L+R, 167 I2C write(s)`。
-  实测（400 kHz，`eq_bench.py` 3 轮 8 次切换，`err=0`）：
+  实测（400 kHz，`eq_bench.py` 2 轮 7 次切换，`err=0`）：
   | 切换 | 差异字/段 | I2C 写次数 | 端到端耗时 |
   | --- | --- | --- | --- |
-  | STD ↔ TREBLE | 6 字 / 4 段 | 25（原 1269） | 97 ms |
-  | TREBLE → VOICE | 66 字 / 36 段 | 177 | 256 ms |
-  | VOICE → STD | 62 字 / 34 段 | 167 | 245 ms |
-  | 目标表与当前相同 | 0 | 0 | 13 ms（`no reload`） |
-  其中 30 ms 是模式切换固定等待（Hi-Z / 掉电 / PLAY 各 10 ms，原来各 30 ms）；
-  其余主要是每次寄存器访问后给芯片的 ~1 ms 消化间隔（`I2C2_SETTLE_DIV`，默认 12000 ≈ 1 ms）。
+  | STD ↔ TREBLE | 6 字 / 4 段 | 48（原 1269） | 185 ms |
+  | TREBLE → VOICE | 66 字 / 36 段 | 200 | 345 ms |
+  | VOICE → BYPASS | 62 字 / 34 段 | 190 | 335 ms |
+  | 目标表与当前相同 | 0 | 0 | 15 ms（`no reload`） |
+  现在耗时的大头是两头各一次数字音量渐变（8 步 × 2 ms），真正的寄存器 / CRAM 写只有几十毫秒，
+  且中间不再有功率级上下电的固定等待（见下面 `DACCTRL` 一条）。
   首次上电、I2C 软复位、Sleep 唤醒后仍走全量（解锁 → 26 寄存器 → L/R 616 字 → PLL/I2S → PLAY，约 1269 次写）。
   相关开关：`FS_PATCH_ENABLE`（0 关闭差异写入）、`I2C2_SETTLE_DIV`（4000 ≈ 3 ms 最保守、24000 ≈ 0.5 ms 实测也通过）、
   `FS_PATCH_MERGE_WORDS`（合并短间隔差异段，默认 0）。
@@ -239,6 +241,27 @@ MCU -> HOST : FF 55 |  STATUS_ID | LEN | DATA[LEN] | CHECK_SUM
   一键回归（上电即可跑，20 项判定）：`python flash/verify_all.py --port COM6`
   —— 基线 STD / 差异补丁落地 / BYPASS 进入·同表跳过·unmute 退出 / sleep 唤醒全量重载 /
   0x20 协议帧回包 / 连发 6 条不等待，收尾核对 `err=0`、`ovf=0`。
+- **切换不切功率级（`DACCTRL` 30h）**：`DACCTRL`（30h，默认 `222Ch`）自带三路数字渐变的开关
+  `LFADE / RFADE / WFADE`（bit5/9/13，默认全开）和三路 **DAC 数字静音** `LMUTE / RMUTE / WMUTE`
+  （bit4/8/12，默认关）。换 EQ 现在的顺序是：
+  音量渐变到 -95.8 dB → 置 `LMUTE|RMUTE|WMUTE` 静音 DAC（功率级留在 PLAY）→ 校验 ACCKEY 后
+  直接写寄存器表 / 差量 CRAM → 解除 DAC 静音 → 音量渐入。
+  全程 class-D 功率级不进出 Hi-Z / 掉电，也就没有重新偏置——老版本“切换中间一声 pop”正是
+  Hi-Z → 掉电 → PLAY 那趟（tOFF 10 ms + tON 36 ms）造成的。
+  相关宏：`FS_DAC_MUTE_ENABLE`（置 0 回退到 `SYSCTRL=0200` MUTE + 功率级循环，便于 A/B）、
+  `FS_DAC_MUTE_MS`（静音/解除静音等待，默认 4 ms）、
+  `FS_VOL_FADE_ENABLE / FS_VOL_FADE_STEPS / FS_VOL_FADE_MS`（音量渐变，默认 8 步 × 2 ms；
+  想听芯片自己的 ramp 可以把步数降到 1~2）。
+  日志：`[FS] DACCTRL 222C -> 333C (fade1 mute1)` … `[FS] DACCTRL 333C -> 222C (fade1 mute0)`。
+- **延迟解除静音**：主机 `UNMUTE` 之后约 31 ms 就下发 EQ 命令（参考遥控实测）。现在 `unmute`
+  不立刻写 `SYSCTRL=0300`：只 capture 主机音量并臂一个 `FS_UNMUTE_HOLD_MS` 倒计时
+  （默认 80 ms，主循环 20 ms 一拍），命令仍立即回 `state=3`；倒计时由主循环 `amp_poll()` 走完后再
+  `PLAY` + 音量渐入。
+  若这 80 ms 内来了 EQ 命令，加载过程直接接管这次解除静音：淡出 → DAC 静音 → 写系数 →
+  **再** `PLAY` → 解除 DAC 静音 → 渐入，也就是“修完 EQ 再出声”。`mute` / `sleep` / `init` / `bypass`
+  会取消未完成的倒计时。日志：`[FS] unmute deferred: 4 x 20 ms` →（有 EQ）`[FS] EQ done -> PLAY (deferred unmute)`，
+  或（无 EQ）`[FS] unmute -> PLAY (deferred)`。
+  `amp_poll()` 必须在主循环里调用（两个工程的 `main.c` 已加），换平台时保持 ~20 ms 节奏即可。
 
 主机侧测试源码在 `tests/protocol_host_test.c`（含校验错、未知命令、噪声重同步、多字节发送等用例）：
 

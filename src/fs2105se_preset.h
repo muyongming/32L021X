@@ -43,6 +43,36 @@ void fs2105se_preset_forget(void);
  * already holds identical data the download is skipped (fast no-op). */
 int fs2105se_preset_apply_eq(amp_eq_t eq);
 
+/* Digital volume fade around a load / an unmute (registers 0x39/0x3A/0x3B).
+ * capture : read the host's volume once and remember it as the fade target
+ * fade_out: ramp down to -95.8 dB and keep the target armed
+ * fade_in : ramp back up to the captured level, then disarm
+ * fading  : non-zero while a target is armed (callers keep off the registers)
+ * All three are no-ops when FS_VOL_FADE_ENABLE is 0. */
+int fs2105se_volume_capture(void);
+int fs2105se_volume_fade_out(void);
+int fs2105se_volume_fade_in(void);
+uint8_t fs2105se_volume_fading(void);
+
+/* DACCTRL (30h) digital mute.  Mutes the DAC (LMUTE/RMUTE/WMUTE) while the
+ * class-D stage stays in PLAY, and keeps the chip's own LFADE/RFADE/WFADE
+ * ramp enabled.  This is what a coefficient reload uses instead of cycling
+ * SYSCTRL Hi-Z / power-down, so the output stage never re-biases. */
+int fs2105se_dac_mute(uint8_t on);
+uint8_t fs2105se_dac_muted(void);
+
+/* Deferred unmute.  UNMUTE only arms a countdown (FS_UNMUTE_HOLD_MS) so an EQ
+ * command arriving in the same host burst is loaded first; the countdown is
+ * finished either by fs2105se_unmute_poll() from the main loop or by the load
+ * itself (preset_reload takes the pending flag).  All calls are no-ops when
+ * nothing is pending. */
+int fs2105se_unmute_defer(void);      /* arm; returns 1 when armed */
+uint8_t fs2105se_unmute_pending(void);
+uint8_t fs2105se_unmute_take(void);   /* clear and report */
+void fs2105se_unmute_cancel(void);    /* clear, do not switch PLAY */
+void fs2105se_unmute_flush(void);     /* PLAY + fade-in now */
+void fs2105se_unmute_poll(void);      /* one main-loop tick */
+
 /* Read back DEVID and a few CRAM words to verify the download succeeded.
  * Returns 0 if every sampled word matched, -1 otherwise. */
 int fs2105se_preset_verify(void);

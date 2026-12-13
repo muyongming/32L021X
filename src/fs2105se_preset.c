@@ -38,6 +38,7 @@
  * ever works on `cur`, so the sequence never depends on which profile is
  * active.  Power-on default is STD (fs2105se_init() applies it directly). */
 #include "fs_preset_set.h"
+#include "amp.h"
 
 static const fs_preset_set_t *cur = &fs_preset_std;
 /* Set once a full download succeeded; a switch to an identical table can then
@@ -84,6 +85,9 @@ static const fs_preset_set_t *chip_set = 0;
 #define FS_REG_PLLCTRL1       0xA1U
 #define FS_REG_PLLCTRL2       0xA2U
 #define FS_REG_PLLCTRL3       0xA3U
+#define FS_REG_LVOLCTRL       0x39U   /* datasheet Table 24: default FF80h = 0 dB */
+#define FS_REG_RVOLCTRL       0x3AU   /* Table 25 */
+#define FS_REG_WVOLCTRL       0x3BU   /* Table 26 */
 
 /* FAE fs210x_set_i2s_params(): 48 kHz, 32-bit slots x 2ch -> BCLK 3.072 MHz
  * -> PLL1/2/3 = 0x016C/0x0090/0x0003, I2SSR = 0x9 in I2SCTRL[15:12]. */
@@ -98,6 +102,7 @@ static const fs_preset_set_t *chip_set = 0;
 /* SYSCTRL[9:8] power mode (FAE fs210x.h) */
 #define FS_SYS_POWER_DOWN     0x0000U
 #define FS_SYS_HIZ            0x0100U
+#define FS_SYS_MUTE           0x0200U
 #define FS_SYS_PLAY           0x0300U
 
 /* ACCKEY: unlock before touching DACEQ RAM registers, lock afterwards */
@@ -122,6 +127,87 @@ static const fs_preset_set_t *chip_set = 0;
 #ifndef FS_PLAY_DELAY_MS
 #define FS_PLAY_DELAY_MS      10U
 #endif
+
+/* Pop-free power-stage hand-over.  A load rewrites the control registers and
+ * the CRAM; doing that while audio is still running into an enabled output
+ * stage is what produces the click between two EQ settings.  So every load
+ * goes PLAY -> MUTE first (digital mute, stage stays enabled) and climbs back
+ * POWER_DOWN -> Hi-Z -> MUTE -> PLAY, letting the output stage re-bias per
+ * step instead of jumping in one go.
+ * Set FS_GLIDE_ENABLE to 0 to get the old hard-switch sequence back (A/B). */
+#ifndef FS_GLIDE_ENABLE
+#define FS_GLIDE_ENABLE       1
+#endif
+#ifndef FS_GLIDE_MS
+#define FS_GLIDE_MS           4U
+#endif
+
+/* DACCTRL (30h, default 222Ch) carries the per-channel digital fade and the
+ * digital mute of the DAC itself (datasheet Table 23):
+ *   bit 13 / 9 / 5   WFADE / RFADE / LFADE   volume fade, default enabled
+ *   bit 12 / 8 / 4   WMUTE / RMUTE / LMUTE   DAC mute,     default 0
+ * With LFADE/RFADE/WFADE set the DAC ramps between two volume settings by
+ * itself, so the step writes below need no long settle.
+ *
+ * Using LMUTE/RMUTE/WMUTE instead of SYSCTRL=0200(MUTE) is the reason this
+ * path exists: the DAC mute leaves the class-D stage in PLAY, so a reload no
+ * longer has to fall back to Hi-Z / power-down and re-bias the output stage.
+ * That power-stage off/on (tOFF 10 ms + tON 36 ms) was the remaining source
+ * of the click between two equalisers.
+ * Set FS_DAC_MUTE_ENABLE to 0 for the SYSCTRL MUTE + power-stage cycle (A/B). */
+#ifndef FS_DAC_MUTE_ENABLE
+#define FS_DAC_MUTE_ENABLE    1
+#endif
+#ifndef FS_DAC_MUTE_MS
+#define FS_DAC_MUTE_MS        4U      /* DAC mute / unmute settle */
+#endif
+
+/* Deferred unmute.  The host sends UNMUTE and then, in the same burst, the EQ
+ * command (~31 ms later on the reference remote).  Switching the output stage
+ * on immediately made the speaker play for a few milliseconds and then get cut
+ * again by the EQ load -- audible however clean the load itself is.  So UNMUTE
+ * only arms a countdown and the main loop finishes it; if an EQ command shows
+ * up before the countdown expires, the load consumes the pending unmute and
+ * switches PLAY on itself once the coefficients are in.
+ * FS_UNMUTE_HOLD_MS is converted to main-loop iterations with FS_POLL_MS. */
+#ifndef FS_UNMUTE_HOLD_MS
+#define FS_UNMUTE_HOLD_MS     80U     /* > host UNMUTE->EQ gap (~31 ms) + one tick */
+#endif
+#ifndef FS_POLL_MS
+#define FS_POLL_MS            20U     /* board_delay_ms() in the main loop */
+#endif
+
+/* Digital volume fade (datasheet Tables 24-26 + DACCTRL Table 23).
+ *   LVOLCTRL 0x39 / RVOLCTRL 0x3A / WVOLCTRL 0x3B, default FF80h = 0 dB
+ *   Volume = -0.1875 dB x (0x1FF - VOL[15:7])   -> 0x0000 = -95.8 dB
+ * DACCTRL keeps LFADE / RFADE / WFADE enabled (default 222Ch), so the DAC
+ * ramps between two volume settings by itself; stepping the register turns
+ * that into an audible fade instead of a click.
+ *
+ * Load path : fade out -> MUTE -> Hi-Z -> write -> PD -> Hi-Z -> MUTE -> PLAY
+ *             -> fade in, back to whatever volume the host had set.
+ * Unmute    : capture volume -> PLAY -> fade in.
+ *
+ * The captured level is kept until a fade-in completes, so back-to-back EQ
+ * commands cannot ratchet the volume down (the second fade-out would
+ * otherwise capture a half-raised value as the new target). */
+#ifndef FS_VOL_FADE_ENABLE
+#define FS_VOL_FADE_ENABLE    1
+#endif
+#ifndef FS_VOL_FADE_STEPS
+#define FS_VOL_FADE_STEPS     8U      /* 8 steps x 12 dB = 0 dB .. -96 dB */
+#endif
+#ifndef FS_VOL_FADE_MS
+#define FS_VOL_FADE_MS        2U      /* settle between two ramp steps */
+#endif
+#define FS_VOL_0DB            0xFF80U
+#define FS_VOL_MASK           0xFF80U
+#define FS_VOL_MIN            0x0000U  /* -95.8 dB */
+
+/* DACCTRL (30h) fade / mute bits -- see Table 23. */
+#define FS_REG_DACCTRL        0x30U
+#define FS_DAC_FADE_MASK      0x2220U  /* [13][9][5] WFADE/RFADE/LFADE */
+#define FS_DAC_MUTE_MASK      0x1110U  /* [12][8][4] WMUTE/RMUTE/LMUTE */
 
 /* Progress reporting on the debug UART (PA9/PA10).  Set to 0 to silence. */
 #define FS_PRESET_DEBUG       1
@@ -148,6 +234,304 @@ static int fs_preset_wr(uint8_t reg, uint16_t val, const char *what)
         printf("[FS] %s FAIL %s\r\n", what, i2c2_err_str(ret));
     }
     return ret;
+}
+
+/* True while the amp is passing audio (any PLAY-family state).  Used to decide
+ * whether a load has to mute the output stage before touching it. */
+static uint8_t fs_state_audible(amp_state_t st)
+{
+    switch (st)
+    {
+        case AMP_STATE_PLAYING:
+        case AMP_STATE_BYPASS:
+        case AMP_STATE_EQ_STANDARD:
+        case AMP_STATE_EQ_BASS_BOOST:
+        case AMP_STATE_EQ_TREBLE_BOOST:
+        case AMP_STATE_EQ_VOICE:
+        case AMP_STATE_EQ_GENTLE:
+            return 1U;
+        default:
+            return 0U;
+    }
+}
+
+/* ---- digital volume fade ------------------------------------------------ */
+
+static const uint8_t fs_vol_regs[3] = {
+    FS_REG_LVOLCTRL, FS_REG_RVOLCTRL, FS_REG_WVOLCTRL
+};
+static uint16_t fs_vol_saved[3] = { FS_VOL_0DB, FS_VOL_0DB, FS_VOL_0DB };
+static uint8_t  fs_vol_armed;
+
+static int fs_vol_write(uint8_t idx, uint16_t val)
+{
+    return i2c2_reg_write16(cur->addr7, fs_vol_regs[idx],
+                            (uint16_t)(val & FS_VOL_MASK), 0U);
+}
+
+/* The preset register table also contains 0x39/0x3A/0x3B (all FF80h).  While a
+ * fade is armed those entries must not be replayed, or the load would jump the
+ * volume back to 0 dB right in the middle of the silent window. */
+static uint8_t fs_vol_reg_guarded(uint8_t reg)
+{
+#if FS_VOL_FADE_ENABLE
+    if ((fs_vol_armed != 0U) &&
+        ((reg == FS_REG_LVOLCTRL) || (reg == FS_REG_RVOLCTRL) ||
+         (reg == FS_REG_WVOLCTRL)))
+    {
+        return 1U;
+    }
+#else
+    (void)reg;
+#endif
+    return 0U;
+}
+
+int fs2105se_volume_capture(void)
+{
+    uint8_t i;
+
+    if (fs_vol_armed != 0U)
+    {
+        return I2C_OK;   /* keep the original target of the pending fade */
+    }
+    for (i = 0U; i < 3U; i++)
+    {
+        uint16_t v = FS_VOL_0DB;
+        if (i2c2_reg_read16(cur->addr7, fs_vol_regs[i], &v, 0U) == I2C_OK)
+        {
+            fs_vol_saved[i] = (uint16_t)(v & FS_VOL_MASK);
+        }
+        else
+        {
+            fs_vol_saved[i] = FS_VOL_0DB;   /* unreadable -> assume 0 dB */
+        }
+    }
+    fs_vol_armed = 1U;
+    return I2C_OK;
+}
+
+int fs2105se_volume_fade_out(void)
+{
+    uint8_t i;
+    uint8_t step;
+    int ret = I2C_OK;
+
+    (void)fs2105se_volume_capture();   /* read failure falls back to 0 dB */
+#if FS_VOL_FADE_ENABLE
+    /* Descend saved -> saved*(N-1)/N -> ... -> 0 (-95.8 dB).  Each write is
+     * 0.1875 dB-quantised, and the chip's own fade finishes the small step. */
+    for (step = FS_VOL_FADE_STEPS; step > 0U; step--)
+    {
+        for (i = 0U; i < 3U; i++)
+        {
+            uint16_t v = (uint16_t)(((uint32_t)fs_vol_saved[i] * (step - 1U)) /
+                                    FS_VOL_FADE_STEPS);
+            ret = fs_vol_write(i, v);
+            if (ret != I2C_OK)
+            {
+                printf("[FS] vol fade-out FAIL %s\r\n", i2c2_err_str(ret));
+                return ret;
+            }
+        }
+        board_delay_ms(FS_VOL_FADE_MS);
+    }
+#else
+    for (i = 0U; i < 3U; i++)
+    {
+        ret = fs_vol_write(i, FS_VOL_MIN);
+        if (ret != I2C_OK) { return ret; }
+    }
+#endif
+    return I2C_OK;
+}
+
+int fs2105se_volume_fade_in(void)
+{
+    uint8_t i;
+    uint8_t step;
+    int ret = I2C_OK;
+
+    if (fs_vol_armed == 0U)
+    {
+        return I2C_OK;   /* nothing captured -> never touch the host's volume */
+    }
+#if FS_VOL_FADE_ENABLE
+    for (step = 1U; step <= FS_VOL_FADE_STEPS; step++)
+    {
+        for (i = 0U; i < 3U; i++)
+        {
+            uint16_t v = (uint16_t)(((uint32_t)fs_vol_saved[i] * step) /
+                                    FS_VOL_FADE_STEPS);
+            ret = fs_vol_write(i, v);
+            if (ret != I2C_OK)
+            {
+                printf("[FS] vol fade-in FAIL %s\r\n", i2c2_err_str(ret));
+                fs_vol_armed = 0U;
+                return ret;
+            }
+        }
+        board_delay_ms(FS_VOL_FADE_MS);
+    }
+#else
+    (void)step;
+#endif
+    /* Land exactly on the captured value (the division above rounds down). */
+    for (i = 0U; i < 3U; i++)
+    {
+        if (fs_vol_write(i, fs_vol_saved[i]) != I2C_OK)
+        {
+            ret = I2C_ERR_ACKFAIL;
+        }
+    }
+    fs_vol_armed = 0U;
+#if FS_PRESET_DEBUG
+    printf("[FS] vol fade-in %04X/%04X/%04X\r\n", (unsigned int)fs_vol_saved[0],
+           (unsigned int)fs_vol_saved[1], (unsigned int)fs_vol_saved[2]);
+#endif
+    return ret;
+}
+
+uint8_t fs2105se_volume_fading(void)
+{
+    return fs_vol_armed;
+}
+
+/* ---- DACCTRL digital mute (30h) ----------------------------------------- */
+
+static uint8_t fs_dac_muted;
+
+/* Read-modify-write DACCTRL: keep the three FADE bits enabled (they are the
+ * chip's own ramp) and drive WMUTE/RMUTE/LMUTE together, so L/R/W never mute
+ * at different times.  Returns I2C status; the shadow flag only follows a
+ * successful write. */
+int fs2105se_dac_mute(uint8_t on)
+{
+    uint16_t raw = 0U;
+    uint16_t next;
+    int ret = i2c2_reg_read16(cur->addr7, FS_REG_DACCTRL, &raw, 0U);
+
+    if (ret != I2C_OK)
+    {
+        printf("[FS] dac mute read FAIL %s\r\n", i2c2_err_str(ret));
+        return ret;
+    }
+    /* Keep every reserved bit as read; only 13/9/5 (fade) and 12/8/4 (mute)
+     * are ours.  Compared against `raw`, not the masked value, or the
+     * unmute write would look like a no-op and be skipped. */
+    next = (uint16_t)(raw & (uint16_t)~FS_DAC_MUTE_MASK);
+    next = (uint16_t)(next | FS_DAC_FADE_MASK);
+    if (on != 0U)
+    {
+        next = (uint16_t)(next | FS_DAC_MUTE_MASK);
+    }
+    if (next != raw)
+    {
+        ret = i2c2_reg_write16(cur->addr7, FS_REG_DACCTRL, next, 0U);
+        if (ret != I2C_OK)
+        {
+            printf("[FS] dac mute=%u FAIL %s\r\n", (unsigned int)on,
+                   i2c2_err_str(ret));
+            return ret;
+        }
+    }
+    fs_dac_muted = on;
+#if FS_PRESET_DEBUG
+    printf("[FS] DACCTRL %04X -> %04X (fade%u mute%u)\r\n",
+           (unsigned int)raw, (unsigned int)next,
+           (unsigned int)((next & FS_DAC_FADE_MASK) != 0U),
+           (unsigned int)((next & FS_DAC_MUTE_MASK) != 0U));
+#endif
+    return I2C_OK;
+}
+
+uint8_t fs2105se_dac_muted(void)
+{
+    return fs_dac_muted;
+}
+
+/* ---- deferred unmute ---------------------------------------------------- */
+
+static uint8_t fs_unmute_pending;
+static uint8_t fs_unmute_ticks;
+
+/* Arm the countdown instead of switching PLAY on right now.  The host's volume
+ * is captured here so the later fade-in still knows the target. */
+int fs2105se_unmute_defer(void)
+{
+#if FS_UNMUTE_HOLD_MS > 0
+    (void)fs2105se_volume_capture();
+    fs_unmute_ticks = (uint8_t)((FS_UNMUTE_HOLD_MS + FS_POLL_MS - 1U) / FS_POLL_MS);
+    if (fs_unmute_ticks == 0U) { fs_unmute_ticks = 1U; }
+    fs_unmute_pending = 1U;
+#if FS_PRESET_DEBUG
+    printf("[FS] unmute deferred: %u x %u ms\r\n",
+           (unsigned int)fs_unmute_ticks, (unsigned int)FS_POLL_MS);
+#endif
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+uint8_t fs2105se_unmute_pending(void)
+{
+    return fs_unmute_pending;
+}
+
+/* Clear and report.  Callers that own the transition (a load, or a command
+ * that leaves the chip in a known state) take it over instead of letting the
+ * poll timer switch PLAY on behind their back. */
+uint8_t fs2105se_unmute_take(void)
+{
+    uint8_t was = fs_unmute_pending;
+
+    fs_unmute_pending = 0U;
+    fs_unmute_ticks = 0U;
+    return was;
+}
+
+void fs2105se_unmute_cancel(void)
+{
+    (void)fs2105se_unmute_take();
+}
+
+/* Finish a pending unmute now: PLAY, then fade the host's volume back in.
+ * Used by the poll timer and by an EQ command that found the unmute pending
+ * (in that case the load has already put the coefficients in). */
+void fs2105se_unmute_flush(void)
+{
+    if (fs2105se_unmute_take() == 0U)
+    {
+        return;
+    }
+    if (fs_preset_wr(FS_REG_SYSCTRL, FS_SYS_PLAY, "unmute PLAY") == I2C_OK)
+    {
+        board_delay_ms(FS_PLAY_DELAY_MS);
+        (void)fs2105se_volume_fade_in();
+        amp_set_state(AMP_STATE_PLAYING);
+#if FS_PRESET_DEBUG
+        printf("[FS] unmute -> PLAY (deferred)\r\n");
+#endif
+    }
+}
+
+/* One main-loop tick of the countdown. */
+void fs2105se_unmute_poll(void)
+{
+    if (fs_unmute_pending == 0U)
+    {
+        return;
+    }
+    if (fs_unmute_ticks > 0U)
+    {
+        fs_unmute_ticks--;
+    }
+    if (fs_unmute_ticks != 0U)
+    {
+        return;
+    }
+    fs2105se_unmute_flush();
 }
 
 /* Write one CRAM data word (low then high) to the auto-incrementing port.
@@ -364,6 +748,7 @@ int fs2105se_preset_apply(void)
     int ret;
     uint8_t write_regs = 1U;
     uint8_t use_patch = 0U;
+    uint8_t dac_path = 0U;
     uint16_t runs = 0U;
     uint16_t words = 0U;
     uint32_t wr0 = i2c2_stats_get()->writes;
@@ -371,6 +756,38 @@ int fs2105se_preset_apply(void)
 #if FS_PRESET_DEBUG
     printf("[FS] preset %s %s: regs=%u ram=%u/ch\r\n", cur->name, cur->timestamp,
            (unsigned int)cur->reg_count, (unsigned int)cur->ram_count);
+#endif
+
+#if FS_VOL_FADE_ENABLE || FS_GLIDE_ENABLE || FS_DAC_MUTE_ENABLE
+    /* Stop the audio before touching the chip.  The register table (DSPCFG /
+     * DSPCTRL / I2SCTRL / PLL) and the CRAM are rewritten below, and a
+     * half-updated DSP with audio flowing is the click heard between two
+     * settings.  Two ways to get silence, best first:
+     *   DACCTRL mute  -- DAC off, class-D stage stays in PLAY (no re-bias)
+     *   SYSCTRL MUTE  -- stage muted, used when the DAC mute is disabled or
+     *                    fails; the Hi-Z / power-down cycle then still runs. */
+    if (fs_state_audible(amp_get_state()) != 0U)
+    {
+#if FS_VOL_FADE_ENABLE
+        /* Ramp the DAC down to -95.8 dB first: muting alone cuts a signal that
+         * may still be at full scale, which is audible as a tick. */
+        (void)fs2105se_volume_fade_out();
+#endif
+#if FS_DAC_MUTE_ENABLE
+        if (fs2105se_dac_mute(1U) == I2C_OK)
+        {
+            dac_path = 1U;
+            board_delay_ms(FS_DAC_MUTE_MS);
+        }
+#endif
+#if FS_GLIDE_ENABLE
+        if (dac_path == 0U)
+        {
+            (void)fs_preset_wr(FS_REG_SYSCTRL, FS_SYS_MUTE, "glide MUTE");
+            board_delay_ms(FS_GLIDE_MS);
+        }
+#endif
+    }
 #endif
 
     /* Patch path: the chip already holds a profile with the same layout, so
@@ -393,6 +810,12 @@ int fs2105se_preset_apply(void)
     {
         for (i = 0U; i < cur->reg_count; i++)
         {
+            /* A pending volume fade owns 0x39/0x3A/0x3B; replaying the table
+             * would snap the volume back to 0 dB inside the silent window. */
+            if (fs_vol_reg_guarded(cur->regs[i].reg_add) != 0U)
+            {
+                continue;
+            }
             /* The chip needs a pause after each control register write (the FAE
              * HAL driver has this implicitly).  1 ms x 26 = 26 ms, negligible. */
             board_delay_ms(1U);
@@ -428,8 +851,20 @@ int fs2105se_preset_apply(void)
      *    Without the unlock the chip ignores DACEQA/WL/WH writes, which is
      *    why the CRAM read-back used to return all zeros.  Always run the
      *    cleanup (lock + power-down) even when a write fails. */
-    ret = fs_preset_wr(FS_REG_SYSCTRL, FS_SYS_HIZ, "preset Hi-Z");
-    if (ret == I2C_OK) { board_delay_ms(FS_HIZ_DELAY_MS); }
+    ret = I2C_OK;
+    if (dac_path != 0U)
+    {
+        /* DAC muted, output stage still in PLAY: the CRAM can be rewritten
+         * without the Hi-Z / power-down round trip.  Gain is -95.8 dB and the
+         * DAC is off, so the DSP sees no audible signal while its program
+         * memory changes. */
+        board_delay_ms(FS_DAC_MUTE_MS);
+    }
+    else
+    {
+        ret = fs_preset_wr(FS_REG_SYSCTRL, FS_SYS_HIZ, "preset Hi-Z");
+        if (ret == I2C_OK) { board_delay_ms(FS_HIZ_DELAY_MS); }
+    }
     if (ret == I2C_OK) { ret = fs_preset_wr(FS_REG_ACCKEY, FS_ACCKEY_OPEN, "ACCKEY open"); }
 
     if (ret == I2C_OK)
@@ -467,13 +902,23 @@ int fs2105se_preset_apply(void)
 #endif
     }
 
-    /* 3) Restore address, lock the key and leave the chip in power-down.
-     *    Callers (init / reload) enter PLAY explicitly afterwards. */
+    /* 3) Restore address, lock the key and (SYSCTRL path only) leave the chip
+     *    in power-down.  Callers (init / reload) enter PLAY explicitly
+     *    afterwards.  On the DACCTRL path the stage must stay in PLAY, so the
+     *    power-down write is skipped and only the CRAM settle remains. */
     {
         int cleanup = fs_preset_wr(FS_REG_DACEQA, 0x0000U, "DACEQA restore");
         int lock = fs_preset_wr(FS_REG_ACCKEY, FS_ACCKEY_CLOSE, "ACCKEY close");
-        int pd = fs_preset_wr(FS_REG_SYSCTRL, FS_SYS_POWER_DOWN, "preset power-down");
-        board_delay_ms(FS_PD_DELAY_MS);
+        int pd = I2C_OK;
+        if (dac_path == 0U)
+        {
+            pd = fs_preset_wr(FS_REG_SYSCTRL, FS_SYS_POWER_DOWN, "preset power-down");
+            board_delay_ms(FS_PD_DELAY_MS);
+        }
+        else
+        {
+            board_delay_ms(FS_DAC_MUTE_MS);
+        }
         if (ret == I2C_OK)
         {
             ret = (cleanup != I2C_OK) ? cleanup : ((lock != I2C_OK) ? lock : pd);
@@ -513,6 +958,17 @@ int fs2105se_preset_apply(void)
     }
 #endif
 
+#if FS_DAC_MUTE_ENABLE
+    /* A failed load must never leave the DAC muted: the caller returns an
+     * error, the console would keep printing a valid state and the speaker
+     * would stay silent.  Successful loads keep the mute until reload() has
+     * faded the music back in. */
+    if ((dac_path != 0U) && (ret != I2C_OK))
+    {
+        (void)fs2105se_dac_mute(0U);
+    }
+#endif
+
     return ret;
 }
 
@@ -522,6 +978,10 @@ void fs2105se_preset_forget(void)
      * must be a full download, not a patch against stale expectations. */
     chip_set = 0;
     cur_loaded = 0U;
+    /* A reset also clears DACCTRL back to its 222Ch default, so the shadow
+     * mute flag must not survive into the next session. */
+    fs_dac_muted = 0U;
+    fs2105se_unmute_cancel();
 }
 
 /* Read one CRAM word back.  Set DACEQA to the target address, then read the
@@ -664,17 +1124,75 @@ int fs2105se_preset_verify(void)
 int fs2105se_preset_reload(void)
 {
     int ret = fs2105se_preset_apply();
+    uint8_t was_pending;
+
     if (ret != I2C_OK)
     {
         cur_loaded = 0U;
         chip_set = 0;
+        /* A failed load must not swallow a pending unmute: the host asked for
+         * sound, so still switch the stage on (best effort). */
+        fs2105se_unmute_flush();
         return ret;
     }
+    /* An EQ command that arrived while UNMUTE was still deferred: the load is
+     * done, so this reload owns the unmute now.  Anything left pending after
+     * this point comes from the poll timer path. */
+    was_pending = fs2105se_unmute_take();
+
     /* fs2105se_preset_apply() leaves the chip in POWER_DOWN (FAE amp_init
      * semantics).  EQ / bypass-off callers expect the amp to keep playing,
      * so enter PLAY here with the FAE mode delay. */
+#if FS_DAC_MUTE_ENABLE
+    if (fs_dac_muted != 0U)
+    {
+        /* DACCTRL path: the stage never left PLAY, only the DAC is muted and
+         * the volume sits at -95.8 dB.  Unmute in place and let the fade-in
+         * bring the level back -- no power-stage ramp, hence no click.
+         * If UNMUTE was still deferred, the chip is in SYSCTRL MUTE: switch
+         * PLAY on *after* the coefficients landed, which is exactly the
+         * "finish the EQ, then unmute" order the host burst implies. */
+        if (was_pending != 0U)
+        {
+            ret = fs_preset_wr(FS_REG_SYSCTRL, FS_SYS_PLAY, "reload PLAY (deferred unmute)");
+            board_delay_ms(FS_PLAY_DELAY_MS);
+#if FS_PRESET_DEBUG
+            printf("[FS] EQ done -> PLAY (deferred unmute)\r\n");
+#endif
+        }
+        if (ret == I2C_OK)
+        {
+            ret = fs2105se_dac_mute(0U);
+            board_delay_ms(FS_DAC_MUTE_MS);
+        }
+#if FS_VOL_FADE_ENABLE
+        (void)fs2105se_volume_fade_in();
+#endif
+        cur_loaded = (ret == I2C_OK) ? 1U : 0U;
+        if (ret != I2C_OK) { chip_set = 0; }
+        return ret;
+    }
+#endif
+#if FS_GLIDE_ENABLE
+    /* Climb back up one level at a time: POWER_DOWN -> Hi-Z -> MUTE -> PLAY.
+     * A direct PD -> PLAY jump re-biases the output stage in a single step,
+     * which is audible as a second click right after the load. */
+    if (fs_preset_wr(FS_REG_SYSCTRL, FS_SYS_HIZ, "reload Hi-Z") == I2C_OK)
+    {
+        board_delay_ms(FS_GLIDE_MS);
+    }
+    if (fs_preset_wr(FS_REG_SYSCTRL, FS_SYS_MUTE, "reload MUTE") == I2C_OK)
+    {
+        board_delay_ms(FS_GLIDE_MS);
+    }
+#endif
     ret = fs_preset_wr(FS_REG_SYSCTRL, FS_SYS_PLAY, "reload PLAY");
     board_delay_ms(FS_PLAY_DELAY_MS);
+#if FS_VOL_FADE_ENABLE
+    /* Play is up and the output stage has settled -> bring the music back
+     * gradually instead of dumping it in at the previous level. */
+    (void)fs2105se_volume_fade_in();
+#endif
     cur_loaded = (ret == I2C_OK) ? 1U : 0U;
     if (ret != I2C_OK) { chip_set = 0; }
     return ret;
@@ -711,6 +1229,9 @@ int fs2105se_preset_apply_eq(amp_eq_t eq)
         printf("[FS] EQ %s same as %s, no reload\r\n", set->name, cur->name);
 #endif
         cur = set;
+        /* No download needed, but a deferred unmute still owes the host sound:
+         * nothing else will come along to finish it early. */
+        fs2105se_unmute_flush();
         return I2C_OK;
     }
 
