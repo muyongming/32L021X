@@ -89,15 +89,98 @@ static const fs_preset_set_t *chip_set = 0;
 #define FS_REG_RVOLCTRL       0x3AU   /* Table 25 */
 #define FS_REG_WVOLCTRL       0x3BU   /* Table 26 */
 
-/* FAE fs210x_set_i2s_params(): 48 kHz, 32-bit slots x 2ch -> BCLK 3.072 MHz
- * -> PLL1/2/3 = 0x016C/0x0090/0x0003, I2SSR = 0x9 in I2SCTRL[15:12]. */
-#define FS_I2S_BCLK           3072000UL
-#define FS_I2S_SRATE          48000U
-#define FS_PLL1_3M072         0x016CU
-#define FS_PLL2_3M072         0x0090U
-#define FS_PLL3_3M072         0x0003U
-#define FS_I2SSR_48K          0x9U
+/* ---- I2S clock setup ---------------------------------------------------
+ * The FAE reference keeps TWO separate tables:
+ *   - BCLK  -> PLL1/PLL2/PLL3   (0xA1/0xA2/0xA3)
+ *   - fs    -> I2SSR            (I2SCTRL[15:12])
+ * The PLL entry is selected by BCLK, NOT by sample rate.  BCLK is what the
+ * host actually drives: BCLK = fs x 2 x slot_bits.
+ *   slot 32 -> 44.1k = 2.8224 MHz     (the FAE default)
+ *   slot 16 -> 44.1k = 1.4112 MHz     <- PLL differs by 3x!
+ *   slot 24 -> 44.1k = 2.1168 MHz
+ * Getting this wrong is a silent failure: no error bit, just no sound.
+ * Measured 2026-12-13: host sends 44.1 kHz while the code forced 48 kHz.
+ *
+ *   -DFS_I2S_SRATE_HZ=48000   48 kHz host
+ *   -DFS_I2S_SLOT_BITS=16     16-bit slots
+ * A BCLK with no table entry is refused loudly instead of writing a wrong
+ * divider (a bad 0xA3 alone is enough to mute the part). */
+#ifndef FS_I2S_SRATE_HZ
+#define FS_I2S_SRATE_HZ       44100U
+#endif
+#ifndef FS_I2S_SLOT_BITS
+#define FS_I2S_SLOT_BITS      32U
+#endif
+
+#define FS_I2S_SRATE          FS_I2S_SRATE_HZ
+#define FS_I2S_BCLK           ((unsigned long)FS_I2S_SRATE_HZ * 2UL \
+                               * (unsigned long)FS_I2S_SLOT_BITS)
 #define FS_I2SSR_MASK         0xF000U
+
+/* I2SCTRL bit8 AUTO (auto-detect sample rate).  Off by default: the FAE
+ * driver never sets it, and with it on the I2SSR field becomes advisory.
+ * Enable only for a host whose rate changes at run time. */
+#ifndef FS_I2S_AUTO_DETECT
+#define FS_I2S_AUTO_DETECT    0U
+#endif
+#define FS_I2S_AUTO_BIT       0x0100U
+
+typedef struct
+{
+    uint32_t bclk;
+    uint16_t pll1;
+    uint16_t pll2;
+    uint16_t pll3;
+} fs_pll_div_t;
+
+typedef struct
+{
+    uint32_t srate;
+    uint16_t i2ssr;
+} fs_i2s_srate_t;
+
+/* Verbatim from FAE fs210x_set_i2s_params() (fae_fs21xx_drv/fs210x.c). */
+static const fs_pll_div_t fs_pll_div_tab[] =
+{
+    /*      BCLK,      PLL1,     PLL2,     PLL3  */
+    {    512000UL, 0x006CU, 0x0120U, 0x0001U },
+    {    768000UL, 0x016CU, 0x00C0U, 0x0001U },
+    {   1024000UL, 0x016CU, 0x0090U, 0x0001U },
+    {   1536000UL, 0x016CU, 0x0060U, 0x0001U },
+    {   2048000UL, 0x016CU, 0x0090U, 0x0002U },
+    {   2304000UL, 0x016CU, 0x0080U, 0x0002U },
+    {   3072000UL, 0x016CU, 0x0090U, 0x0003U },   /* 48k, 32-bit slot */
+    {   4096000UL, 0x016CU, 0x0090U, 0x0004U },
+    {   4608000UL, 0x016CU, 0x0080U, 0x0004U },
+    {   6144000UL, 0x016CU, 0x0090U, 0x0006U },
+    {   8192000UL, 0x016CU, 0x0090U, 0x0008U },
+    {   9216000UL, 0x016CU, 0x0090U, 0x0009U },
+    {  12288000UL, 0x016CU, 0x0090U, 0x000CU },
+    {  16384000UL, 0x016CU, 0x0090U, 0x0010U },
+    {  18432000UL, 0x016CU, 0x0090U, 0x0012U },
+    {  24576000UL, 0x016CU, 0x0090U, 0x0018U },
+    {   1411200UL, 0x016CU, 0x0060U, 0x0001U },   /* 44.1k, 16-bit slot */
+    {   2116800UL, 0x016CU, 0x0080U, 0x0002U },   /* 44.1k, 24-bit slot */
+    {   2822400UL, 0x016CU, 0x0090U, 0x0003U },   /* 44.1k, 32-bit slot */
+    {   4233600UL, 0x016CU, 0x0080U, 0x0004U },
+    {   5644800UL, 0x016CU, 0x0090U, 0x0006U },
+    {   8467200UL, 0x016CU, 0x0090U, 0x0009U },
+    {  11289600UL, 0x016CU, 0x0090U, 0x000CU },
+    {  16934400UL, 0x016CU, 0x0090U, 0x0012U },
+    {  22579200UL, 0x016CU, 0x0090U, 0x0018U },
+    {   2000000UL, 0x017CU, 0x0093U, 0x0002U },
+};
+
+/* I2SSR values, also verbatim from the FAE driver. */
+static const fs_i2s_srate_t fs_i2s_srate_tab[] =
+{
+    {  16000UL, 0x3U },
+    {  32000UL, 0x7U },
+    {  44100UL, 0x8U },
+    {  48000UL, 0x9U },
+    {  88200UL, 0xAU },
+    {  96000UL, 0xBU },
+};
 
 /* SYSCTRL[9:8] power mode (FAE fs210x.h) */
 #define FS_SYS_POWER_DOWN     0x0000U
@@ -346,6 +429,32 @@ int fs2105se_volume_fade_out(void)
     return I2C_OK;
 }
 
+/* Pre-load the first fade-in step while no audio is flowing yet.  Used when a
+ * load happens with the output stage staying on (the chip would otherwise come
+ * back at whatever the preset table holds and then drop to the ramp). */
+int fs2105se_volume_fade_seed(void)
+{
+#if FS_VOL_FADE_ENABLE
+    uint8_t i;
+
+    if (fs_vol_armed == 0U)
+    {
+        return I2C_OK;   /* no captured target: leave the volume alone */
+    }
+    for (i = 0U; i < 3U; i++)
+    {
+        uint16_t v = (uint16_t)((uint32_t)fs_vol_saved[i] / FS_VOL_FADE_STEPS);
+        if (fs_vol_write(i, v) != I2C_OK)
+        {
+            return I2C_ERR_ACKFAIL;
+        }
+    }
+    return I2C_OK;
+#else
+    return I2C_OK;
+#endif
+}
+
 int fs2105se_volume_fade_in(void)
 {
     uint8_t i;
@@ -395,6 +504,16 @@ int fs2105se_volume_fade_in(void)
 uint8_t fs2105se_volume_fading(void)
 {
     return fs_vol_armed;
+}
+
+/* Re-arm using the already captured target.  A reset path clears the armed
+ * flag (fs2105se_preset_forget), but the host's level must survive it, so the
+ * init sequence calls this again right before the download. */
+void fs2105se_volume_arm(void)
+{
+#if FS_VOL_FADE_ENABLE
+    fs_vol_armed = 1U;
+#endif
 }
 
 /* ---- DACCTRL digital mute (30h) ----------------------------------------- */
@@ -709,34 +828,77 @@ static int fs_cram_patch_ch(const char *ch, uint16_t base,
  * The FAE driver does this AFTER the DSP-RAM download (the RAM sequence
  * leaves the chip in power-down and can reset the clock setup), so it must
  * run before the caller enters PLAY. */
+/* Look up the FAE tables.  Returns NULL when the compile-time BCLK / fs has
+ * no entry - the caller then refuses to touch the chip rather than writing a
+ * divider that silently mutes it. */
+static const fs_pll_div_t *fs_pll_lookup(uint32_t bclk)
+{
+    unsigned int i;
+    for (i = 0U; i < (unsigned int)(sizeof(fs_pll_div_tab) / sizeof(fs_pll_div_tab[0])); i++)
+    {
+        if (fs_pll_div_tab[i].bclk == bclk) { return &fs_pll_div_tab[i]; }
+    }
+    return 0;
+}
+
+static const fs_i2s_srate_t *fs_srate_lookup(uint32_t srate)
+{
+    unsigned int i;
+    for (i = 0U; i < (unsigned int)(sizeof(fs_i2s_srate_tab) / sizeof(fs_i2s_srate_tab[0])); i++)
+    {
+        if (fs_i2s_srate_tab[i].srate == srate) { return &fs_i2s_srate_tab[i]; }
+    }
+    return 0;
+}
+
 static int fs_i2s_setup(void)
 {
+    const fs_pll_div_t *pll;
+    const fs_i2s_srate_t *sr;
     uint16_t v = 0U;
     int ret;
 
-    ret = fs_preset_wr(FS_REG_PLLCTRL1, FS_PLL1_3M072, "PLL1 3.072M");
+    pll = fs_pll_lookup((uint32_t)FS_I2S_BCLK);
+    sr  = fs_srate_lookup((uint32_t)FS_I2S_SRATE);
+    if ((pll == 0) || (sr == 0))
+    {
+        printf("[FS] I2S: no FAE table entry for %luHz / BCLK %luHz (slot %u bit)\r\n",
+               (unsigned long)FS_I2S_SRATE, (unsigned long)FS_I2S_BCLK,
+               (unsigned int)FS_I2S_SLOT_BITS);
+        return I2C_ERR_PARAM;
+    }
+
+    ret = fs_preset_wr(FS_REG_PLLCTRL1, pll->pll1, "PLL1");
     if (ret != I2C_OK) { return ret; }
-    ret = fs_preset_wr(FS_REG_PLLCTRL2, FS_PLL2_3M072, "PLL2 3.072M");
+    ret = fs_preset_wr(FS_REG_PLLCTRL2, pll->pll2, "PLL2");
     if (ret != I2C_OK) { return ret; }
-    ret = fs_preset_wr(FS_REG_PLLCTRL3, FS_PLL3_3M072, "PLL3 3.072M");
+    ret = fs_preset_wr(FS_REG_PLLCTRL3, pll->pll3, "PLL3");
     if (ret != I2C_OK) { return ret; }
 
-    /* Read-modify-write I2SCTRL[15:12] = I2SSR for 48 kHz. */
+    /* Read-modify-write I2SCTRL: I2SSR[15:12] = sample rate, bit8 = AUTO.
+     * bit11 (I2SDOE) and bit2:0 (I2SF) are preserved as the table left them. */
     ret = i2c2_reg_read16(cur->addr7, FS_REG_I2SCTRL, &v, 0U);
     if (ret != I2C_OK)
     {
         printf("[FS] I2SCTRL read FAIL %s\r\n", i2c2_err_str(ret));
         return ret;
     }
-    v = (uint16_t)((v & (uint16_t)~FS_I2SSR_MASK) | (FS_I2SSR_48K << 12));
-    ret = fs_preset_wr(FS_REG_I2SCTRL, v, "I2SCTRL 48k");
+    v = (uint16_t)((v & (uint16_t)~FS_I2SSR_MASK) | (uint16_t)(sr->i2ssr << 12));
+#if FS_I2S_AUTO_DETECT
+    v = (uint16_t)(v | FS_I2S_AUTO_BIT);
+#else
+    v = (uint16_t)(v & (uint16_t)~FS_I2S_AUTO_BIT);
+#endif
+    ret = fs_preset_wr(FS_REG_I2SCTRL, v, "I2SCTRL");
 #if FS_PRESET_DEBUG
     if (ret == I2C_OK)
     {
-        printf("[FS] I2S %luHz/%luHz PLL=%04X/%04X/%04X I2SCTRL=%04X\r\n",
-               (unsigned long)FS_I2S_SRATE, (unsigned long)FS_I2S_BCLK,
-               (unsigned int)FS_PLL1_3M072, (unsigned int)FS_PLL2_3M072,
-               (unsigned int)FS_PLL3_3M072, (unsigned int)v);
+        printf("[FS] I2S %luHz slot%u BCLK=%luHz%s PLL=%04X/%04X/%04X I2SCTRL=%04X\r\n",
+               (unsigned long)FS_I2S_SRATE, (unsigned int)FS_I2S_SLOT_BITS,
+               (unsigned long)FS_I2S_BCLK,
+               (FS_I2S_AUTO_DETECT != 0U) ? " auto" : "",
+               (unsigned int)pll->pll1, (unsigned int)pll->pll2,
+               (unsigned int)pll->pll3, (unsigned int)v);
     }
 #endif
     return ret;
@@ -972,15 +1134,30 @@ int fs2105se_preset_apply(void)
     return ret;
 }
 
+void fs2105se_preset_invalidate(void)
+{
+    /* SDZ low wipes the control registers and the whole coefficient RAM.
+     * Forgetting the shadow here (rather than in every caller) makes a full
+     * download a hard guarantee: the patch path in fs2105se_preset_apply()
+     * is gated on chip_set, and chip_set is now always 0 after a power-down. */
+    chip_set = 0;
+    cur_loaded = 0U;
+}
+
 void fs2105se_preset_forget(void)
 {
     /* The chip lost its content (PDN low / hardware reset): the next load
      * must be a full download, not a patch against stale expectations. */
-    chip_set = 0;
-    cur_loaded = 0U;
+    fs2105se_preset_invalidate();
     /* A reset also clears DACCTRL back to its 222Ch default, so the shadow
      * mute flag must not survive into the next session. */
     fs_dac_muted = 0U;
+    /* The volume registers are back at their FF80h (0 dB) default, so a fade
+     * that was still armed would later snap the level back to a target the
+     * chip no longer sits at.  Disarm it; fs_vol_saved is kept because it is
+     * the HOST's intent, not the chip's state, and the next init seeds from
+     * it. */
+    fs_vol_armed = 0U;
     fs2105se_unmute_cancel();
 }
 
@@ -1133,6 +1310,13 @@ int fs2105se_preset_reload(void)
         /* A failed load must not swallow a pending unmute: the host asked for
          * sound, so still switch the stage on (best effort). */
         fs2105se_unmute_flush();
+#if FS_VOL_FADE_ENABLE
+        /* The load ramped the volume down before touching the chip; if it
+         * failed half-way the DAC would stay at -95.8 dB and the board would
+         * look "silent but playing".  fade_in() is a no-op when nothing is
+         * armed, so this is safe on every failure path. */
+        (void)fs2105se_volume_fade_in();
+#endif
         return ret;
     }
     /* An EQ command that arrived while UNMUTE was still deferred: the load is

@@ -38,6 +38,11 @@ extern uint16_t fs2105se_devid;
 
 /* Install FS2105SE as the active amp backend and initialize the hardware. */
 void fs2105se_init(void);
+
+/* Host "init" command: pull PDN/SDZ low, release it, then download the full
+ * register map + coefficient RAM again (rises to PLAY).  Also restores the
+ * host volume captured before the toggle. */
+void fs2105se_reinit(void);
 const amp_ops_t *fs2105se_ops_get(void);
 
 /* Direct 16-bit register access (mainly for diagnostics/custom tuning). */

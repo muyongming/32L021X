@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Manual build fallback for machines without `make`.
+# Manual build fallback for machines without `make`, and the entry point CI
+# uses.  Works on Linux, macOS and Windows (Git Bash / MSYS2).
 # Usage: bash build.sh [AT32L021x4|x6|x8]
 #        USE_RTTHREAD=0 bash build.sh   -> build the original bare-metal image
 set -e
@@ -8,13 +9,32 @@ DENSITY="${1:-x8}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-PREFIX="${PREFIX:-arm-none-eabi-}"
+# CROSS_COMPILE is the conventional name (it may carry a full path or a prefix);
+# PREFIX is kept for backwards compatibility.
+PREFIX="${CROSS_COMPILE:-${PREFIX:-arm-none-eabi-}}"
 CC="${PREFIX}gcc"
 OBJCOPY="${PREFIX}objcopy"
 SIZE="${PREFIX}size"
 
-DEVICE=AT32L021C8T7
+if ! command -v "$CC" >/dev/null 2>&1; then
+    cat >&2 <<EOF
+error: '$CC' not found.
+Install the GNU Arm Embedded toolchain and put its bin/ on PATH:
+  Windows : winget install Arm.GnuArmEmbeddedToolchain
+            (or the xPack / AT32 IDE bundle; then reopen the terminal)
+  Linux   : sudo apt-get install gcc-arm-none-eabi binutils-arm-none-eabi
+  macOS   : brew install --cask gcc-arm-embedded
+Or point CROSS_COMPILE at it, e.g.
+  CROSS_COMPILE=/opt/gcc-arm-none-eabi/bin/arm-none-eabi- bash build.sh
+EOF
+    exit 1
+fi
+
 case "$DENSITY" in
+  -h|--help)
+    echo "usage: bash build.sh [x4|x6|x8]   (default x8; only x8/C8T7 fits today)"
+    exit 0
+    ;;
   x4) DEVICE=AT32L021C4T7 ;;
   x6) DEVICE=AT32L021C6T7 ;;
   x8) DEVICE=AT32L021C8T7 ;;
@@ -48,11 +68,20 @@ mkdir -p build
 rm -f build/*.o build/firmware.elf build/firmware.bin build/firmware.hex
 
 # ---- Application / CMSIS sources (always) ----
-for f in system_at32l021 main clock uart i2c protocol commands amp fs2105se fs2105se_preset \
-         fs_preset_set fs_preset_std fs_preset_treble fs_preset_voice syscalls debug_cli; do
-  src="cmsis/$f.c"
-  [ -f "$src" ] || src="src/$f.c"
-  build_c "$src" "build/$f.o"
+# Globbed, not hard-coded: this list and the Makefile's SRCS used to be
+# maintained by hand and drifted (fs_preset_bypass.c was missing here, which
+# shows up as "undefined reference" only when linking with build.sh).
+APP_SRCS=(cmsis/system_at32l021.c)
+for src in src/*.c; do
+  # rt_board.c pulls in RT-Thread headers, so it is compiled below with the
+  # RT include paths (and only when USE_RTTHREAD=1).
+  if [ "$src" = "src/rt_board.c" ]; then
+    continue
+  fi
+  APP_SRCS+=("$src")
+done
+for src in "${APP_SRCS[@]}"; do
+  build_c "$src" "build/$(basename "${src%.c}").o"
 done
 
 # ---- RT-Thread Nano sources ----

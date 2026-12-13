@@ -22,12 +22,18 @@
 /* SCL bus rate.
  *   ordinary parts  : 100 kHz (standard mode)
  *   most codecs     : 400 kHz (fast mode)
- *   FS2105SE        : up to 1000 kHz (fast mode plus) - highest supported
- * 400 kHz is the default: same throughput class as 1 MHz for a 1.3k-transfer
- * preset, but with more margin against a NACK on a long/loaded bus.
+ *   FS2105SE        : up to 1000 kHz - but see the timing note below
+ *
+ * FS2105SE datasheet Table 8 (400 kHz mode) requires tLOW >= 1.3 us,
+ * tHIGH >= 0.6 us, tR/tF <= 300 ns.  At PCLK1 = 48 MHz one half period is
+ * (SCLx + SCLD + 1) = 60 clocks at a 400 kHz request, i.e. only 1.25 us,
+ * which misses the 1.3 us minimum.  350 kHz yields 69 clocks = 1.44 us,
+ * leaving margin for the +/-1% HICK48 tolerance and for a loaded bus.
+ * 1 MHz is also out of spec with the board's 4.7 kohm pull-ups: tR there
+ * must be <= 120 ns, while 4.7k * 50 pF already gives ~200 ns.
  * Override with -DI2C2_SPEED_HZ=..., or at run time with `i2cspeed <hz>`. */
 #ifndef I2C2_SPEED_HZ
-#define I2C2_SPEED_HZ   400000U
+#define I2C2_SPEED_HZ   350000U
 #endif
 #define I2C2_SPEED_MIN_HZ   100000U
 #define I2C2_SPEED_MAX_HZ   1000000U
@@ -53,7 +59,7 @@ int     i2c2_reg_read16(uint8_t addr7, uint8_t reg, uint16_t *value, uint32_t ti
 
 /* Same transfer without the ~1 ms post-write bus pause.  Only for streaming
  * *data* into a multi-word port (FS2105SE DACEQWL/DACEQWH): the pause exists
- * for control-register digest time, and at 400 kHz the transfer's own STOP/
+ * for control-register digest time, and at 350 kHz the transfer's own STOP/
  * START gap is enough for those two registers.  Never use it for control
  * registers -- back-to-back writes there get NACKed. */
 int     i2c2_reg_write16_fast(uint8_t addr7, uint8_t reg, uint16_t value, uint32_t timeout);

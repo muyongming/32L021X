@@ -2,10 +2,13 @@
  * @file    protocol.c
  * @brief   EA038 frame parser, checksum and command dispatcher.
  *
- * The parser is a byte-wise state machine: it can be driven from a polling
- * loop (proto_poll) or directly from a UART RX ISR (proto_feed).  proto_feed
- * itself never calls printf and does not block, so it stays ISR-safe; the
- * optional debug mirror (PROTO_DEBUG) lives in proto_poll / proto_send.
+ * The parser is a byte-wise state machine driven by proto_poll() from the main
+ * loop.  proto_feed() itself only accumulates bytes, but the LAST byte of a
+ * frame dispatches the handler synchronously -- and a handler prints to the
+ * debug UART and/or blocks on I2C (an EQ load takes ~250 ms).  So proto_feed()
+ * must NOT be called from an ISR; the USART2 ISR only fills the ring buffer
+ * and proto_poll() feeds it later.  The debug mirror is printed from
+ * proto_poll / proto_send for the same reason.
  *
  * With PROTO_DEBUG=1 every EA038 frame on USART2 (PA2/PA3) is mirrored to the
  * USART1 debug console (PA9/PA10) as a readable HEX line, e.g.

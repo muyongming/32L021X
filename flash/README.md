@@ -171,6 +171,44 @@ bash flash/debug_run.sh --port COM6
 
 这行在任何初始化之前输出，即使后续初始化卡住也能看到，用来确认板上跑的就是刚编译的固件。它和功放 preset 自己的导出时间（`2026_12_11_22:25`）是两回事：前者是**固件编译时间**，后者是**调音参数导出时间**。`debug_run.py` 会单独把编译时间打印出来并附上固件文件的修改时间供对照。
 
+## 打包"一键烧录包"发给别人（pack_release）
+
+自己烧录走上面的脚本；要把固件交给同事/客户升级时用 `pack_release`，产出一个自带工具链的 zip。
+
+```bat
+flash\pack_release.bat                 rem 编译 + 打包 + 出 zip
+flash\pack_release.bat --no-build      rem 直接用现有 build\ 打包
+flash\pack_release.bat --both          rem 裸机 + RT-Thread 两套固件放同一个包
+flash\pack_release.bat --name fw_v1.2  rem 自定义包名
+```
+
+产物：`dist\AT32L021_FW_<时间>.zip`（约 1.9 MB / 24 个文件，单固件包）。
+
+```
+AT32L021_FW_.../
+    Flash.bat            一键烧录，ST-Link / CMSIS-DAP 自动识别
+    README.txt           接线、步骤、排错（给接收方看）
+    MANIFEST.txt         版本、git 提交、固件大小、build 时间戳、sha256
+    at32l021.cfg         唯一的 OpenOCD 目标配置
+    msg/*.txt            Flash.bat 打印的中文提示
+    firmware/            firmware.bin | .hex | .elf | .sha256
+    tools/openocd.exe    内置 Artery OpenOCD（单文件，无需安装）
+    tools/scripts/       只保留 stlink.cfg / cmsis-dap.cfg / swj-dp.tcl / mem_helper.tcl
+```
+
+要点：
+
+- **接收方零依赖**：解压后直接双击运行；不需要 Python、pyserial、串口助手或 AT32 IDE，也不占用调试串口。
+- **写入即校验**：等价于 `program <image> verify`，并从 Flash 向量表加载 MSP/PC 启动；退出码 + 日志里的
+  `Application resumed` 双重判定，避免"报成功但没跑起来"。
+- **失败可诊断**：命中 `no device found` / `open failed` 会额外打印"没检测到探针"，并回显 `flash_log.txt` 末尾 12 行。
+- **探针自动切换**：先试 ST-Link（hla_swd），失败再试 CMSIS-DAP（swd）；`--stlink` / `--daplink` 可锁定。
+- **多功能包**：`--both` 时包内是 `baremetal\` 与 `rtthread\` 两份 `firmware.bin`，`Flash.bat` 启动时让用户选 1/2。
+- **编码坑**：`Flash.bat` 保持纯 ASCII，中文提示放 `msg\*.txt` 用 `type` 输出。cmd 在 `chcp 65001` 下解析
+  含中文的批处理行会吞掉下一行的 `echo`（本项目已复现），拆开后不再受影响。
+- 打包器会检查 `firmware.bin` 是否比 `src/` 旧（提示 build 可能过期），并从镜像里提取 `__DATE__/__TIME__`
+  组成 `build` 戳写进 `MANIFEST.txt`。
+
 ## 功放初始化参数（官方工具导出 preset）
 
 FS2105SE 的上电初始化使用 Fs-Techno 官方调音工具导出的参数文件：
@@ -230,7 +268,7 @@ EQ 切换默认会重载这份官方 preset（因为旧的 FLAT 系数是占位�
 
 - `CHIP ID` 行显示实际从 DEVID(0x03) 寄存器读到的值，datasheet 默认是 `0x2019`（本机实测 `0x2019`，I2C 通信正常）；若为 `0x0000`/`0xFFFF` 通常是 I2C 接线或供电问题。
 - `i2cstat` 命令：随时查看累计的写/读次数、传输字节数和各类错误计数（ACK 失败 / 超时 / 参数错误）；**任何一次传输失败都会立即单独打印错误行**，不会静默。
-- `i2cspeed` 命令：显示/设置 SCL 速率。默认 400 kHz；`i2cspeed 1M` 可在 48 MHz PCLK1 下跑到 1 MHz（FS2105SE 的 Fast-mode Plus 上限）。切换后建议再跑一次 `verify`，确认 `err=0`。若时钟 Profile 是 `HICK8`（PCLK1 8 MHz），最高只能到 800 kHz，命令会打印实际值。
+- `i2cspeed` 命令：显示/设置 SCL 速率。默认 **350 kHz**（`CLKCTRL=00304141`，tLOW 1.44 µs，满足手册 tLOW ≥1.3 µs）；`i2cspeed 1M` 能在 48 MHz PCLK1 下跑到 1 MHz，但该档要求 tR ≤120 ns，板上 4.7 kΩ 上拉约 200 ns，属超规运行，不建议长期用。切换后建议再跑一次 `verify`，确认 `err=0`。若时钟 Profile 是 `HICK8`（PCLK1 8 MHz），最高只能到 800 kHz，命令会打印实际值。
 - `verify` 命令：读回 DEVID + 统计 I2C 传输错误数，输出 PASS/FAIL。判据是 **DEVID 正确 + 写入零错误**（26 个寄存器 + 616 个 CRAM 字全部被芯片 ACK）。
 - **关于 CRAM 读回**：本机实测 `DACEQRL/RH (0x44/0x45)` **恒返回系数第 0 字 `0000h/2019h`**，与 `DACEQA(0x46)` 写入的地址无关（已用 `DACEQA=00CEh`、CAM 突发位、关 DSP、`SYSCTRL=POWER_DOWN` 四种条件验证；`DACEQA` 本身回读是正确的）。因此 CRAM 采样与 `0CE/123/124` 定点比对只作 info，**不计入 PASS/FAIL**，不要用它的 MISMATCH 判断写入失败。
 - `proto` 命令：输出 EA038 链路质量——`rx/ok/tx` 帧数、`sum/len/cmd/hdl` 帧错误计数、`drop ovf/ore` 丢字节计数（`ovf`=软件环形缓冲满，`ore`=USART 接收溢出）。两者为 0 即表示协议串口没有丢包；出错时控制台也会即时打印一行如 `[EA038] SUM ERR id=01 n=1`。

@@ -367,6 +367,36 @@
 
 ---
 
+### 阶段二十五：一键打包"烧录包"发给别人升级固件（2026-12-13 14:50）
+
+- **需求**：把固件做成别人能直接双击烧录的包，接收方没有工程、没有 Python 也能升级。
+- **实现**：新增 `flash/pack_release.py` + `pack_release.bat`（双击即用）。
+  1. 先 `make`（无 make 时回落 `bash build.sh x8`），再组装并压缩到 `dist/AT32L021_FW_<时间>.zip`。
+  2. 包内自带 `tools/openocd.exe`（Artery OpenOCD，确认是单文件、无 DLL 依赖）与 **精简到 4 个文件** 的
+     `scripts/`（`interface/stlink.cfg`、`interface/cmsis-dap.cfg`、`target/swj-dp.tcl`、`mem_helper.tcl`；
+     目标定义在本工程统一的 `at32l021.cfg` 里，不需要其它 target/、transport/ 脚本，省掉 2.4 MB）。
+  3. `firmware/` 放 `.bin/.hex/.elf` 与 `firmware.sha256`；`MANIFEST.txt` 记录 git 提交（含 dirty 标记）、
+     大小、从镜像里提取的 `__DATE__ + __TIME__` 编译戳、sha256。
+  4. `--both` 把裸机与 RT-Thread 两份固件并排打进一个包，`Flash.bat` 启动时让接收方选 1/2。
+- **接收方 `Flash.bat`**：纯 ASCII 批处理，ST-Link(hla_swd) → CMSIS-DAP(swd) 自动重试，`program ... verify`
+  写入并校验，再从 Flash 向量表加载 MSP/PC 启动；成功以 `Application resumed` + 退出码双判定，
+  失败命中 `no device found/open failed` 时提示没检测到探针并回显日志末尾。不需要 pyserial，不占用调试串口。
+- **踩到的坑**：中文写在 `.bat` 里时，`chcp 65001` 下 cmd 会把**下一行的 `echo` 吞掉**
+  （`echo   --stlink ...` 被当成命令 `--stlink` 执行，最小用例 100% 复现）。改为 bat 全 ASCII、
+  中文提示放 `msg/*.txt` 用 `type` 输出后正常，输出仍是规范中文。
+- **实测（发布包，COM6 / ST-Link V2J29S7）**：
+  | 场景 | 结果 |
+  | --- | --- |
+  | 单固件包 `Flash.bat --stlink` | 4.3 s，`Verified OK` → `Application resumed`，rc=0 |
+  | 无 DAP-Link 时 `--daplink` | rc=1，打印“没检测到探针”+ 日志末尾 |
+  | 删掉 `tools/openocd.exe` | rc=2，“压缩包内容不完整” |
+  | `--both` 包选 2（RT-Thread） | 正常烧录 41464 B，rc=0 |
+  | SWD 侧确认 | `ctrl1=0x202C`（UEN/TEN）、`sts` 的 `tdbe/tdc=1`：USART1 已使能且发完，主循环 GPIO 在翻转 |
+- **同步**：`flash/pack_release.py`、`flash/pack_release.bat` 两工程 md5 一致；两工程 `.gitignore` 增加 `dist/`；
+  两套 `README.md` 的「一键脚本」后补「打包成一键烧录包」，`flash/README.md` 补完整说明。
+
+---
+
 ## 3. 当前工程结构
 
 ```
@@ -478,6 +508,83 @@ make CFLAGS+=-DI2C2_SPEED_HZ=1000000
 
 ---
 
+### 阶段二十六：Init 命令先真拉一次 PDN，再完整重下参数（2026-12-13 15:40）
+
+- **需求**：串口收到初始化命令时，重新拉一下 PDN 脚，再初始化一遍功放寄存器。
+- **实现**：`amp_ops.init` → `fs2105se_reinit()`：PDN 低 `FS_PDN_OFF_MS`（20 ms，手册 tOFF ≥10 ms）
+  → 高 `FS_PDN_ON_MS`（20 ms，SDZ 高后 ≥10 ms 才能访问 I2C）→ 与冷启动共用
+  `fs_chip_configure()`：DEVID → I2C 软复位 → 全量 26 寄存器 + L/R 616 字 → verify → PLAY。
+  `fs_pdn_init()` 拆成只做 GPIO 配置的 `fs_pdn_gpio_init()`，冷启动的 500 ms / 200 ms 留在
+  `fs2105se_init()` 内部，两套路径时序互不影响。
+- **音量不丢**：PDN 会把 `0x39/0x3A/0x3B` 清回 0 dB，因此拉低前先 `fs2105se_volume_capture()`
+  （已 armed 时直接返回，保留最初目标），下载时这三个寄存器被 `fs_vol_reg_guarded()` 跳过，
+  回 PLAY 前用新增的 `fs2105se_volume_fade_seed()` 写入第一档渐入值，PLAY 后再渐入回原值，
+  避免「先 0 dB 再掉下来」。
+- **实测**（裸机 COM6，逻辑分析仪无关）：`amp init` → `PDN low 20 ms -> high 20 ms`
+  → `full load OK 1289 写` → `reinit OK, state=3`，`err=0`；`verify_all.py` 20/20 PASS。
+- **代价**：init 命令多 40 ms；播放中发 init 会有约 40~60 ms 断音（PDN 关机再起，属必然）。
+
+---
+
+### 阶段二十七：上电自愈重试（fs2105se_init 首启失败自动 PDN 重来）（2026-12-13 15:45）
+
+- **现象**：冷上电后功放不出声，`status` 显示 `state=UNKNOWN`；串口助手日志里启动输出重复出现
+  两三次、并停在 `build:` / `[I2C2]` 之后就静止。
+- **根因**：板上 CH340 的 DTR/RTS 接到 NRST，串口助手打开端口时把 MCU 按在复位里，
+  启动被打断（PDN 还没拉高 → 功放关机 → 无声）；另外功放电源比 MCU 起得晚时，
+  首批 I2C 访问会 NACK，原实现只打印 FAIL 就继续，整机停在未初始化状态。
+- **实现**：`fs2105se_init()` 改为「失败即重来」——首轮 `fs_chip_configure()` 返回非 OK
+  （DEVID 读失败 / preset 下载失败 / verify 报 I2C 错误）时，PDN 低 `FS_INIT_RETRY_OFF_MS`
+  （默认 50 ms）→ 高 `FS_INIT_RETRY_ON_MS`（50 ms）→ 重新完整下载，最多 `FS_INIT_RETRY`
+  （默认 3）次。正常一次通过时零额外开销。
+- **日志**：`[FS] init OK, state=3`；重试过 `[FS] init OK (after retry), state=3`；
+  全失败 `[FS] init FAILED after 3 retries, state=0`。
+- **实测**（裸机 COM6）：
+  - 正常启动 11/11 PASS，新增 `[FS] init OK, state=3`，无重试行；
+  - 注入「首轮强制失败」钩子后：`[FS] init failed (ACKFAIL), retry 1/3: PDN low 50 ms -> high 50 ms`
+    → `[FS] init OK (after retry), state=3`（重试分支已实机验证，钩子已删除）；
+  - `amp init`（reinit 路径）仍正常：`PDN low 20 -> high 20` → 1289 写 → `reinit OK, state=3`；
+  - `verify_all.py` **20/20 PASS**，`err=0`。
+- **体积**：裸机 text 34620 / data 156 / bss 2316（+308 B）；RT text 41668 / data 280 / bss 6696。
+- **仍建议硬件侧处理**：CH340 的 DTR/RTS 不要常接 NRST（或串 1 kΩ + 电容做脉冲），
+  否则用串口助手打开端口就会复位板子；`flash/` 脚本已统一 `dtr=False; rts=False`。
+
+---
+
+### 阶段二十八：按手册复核 PDN→I2C 时序，修 4 处（2026-12-13 16:10）
+
+对照 `fs2105.pdf` V1.2 逐条核算（8.2 Power Up/Down、Table 8 I²C Timing、Table 5 tON/tOFF）：
+
+| 时序点 | 手册要求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| SDZ 高 → 首次 I²C（冷启动） | ≥ 10 ms | 200 ms | 200 ms（不变，余量 20×） |
+| SDZ 高 → 首次 I²C（reinit） | ≥ 10 ms，tON 典型 36 ms | **20 ms** | **40 ms** |
+| 断电前 ramp 等待 | ≥ 30 ms（数字音量 ramp 完） | **无，直接拉 SDZ** | **`SYSCTRL=HiZ` + 30 ms** |
+| SDZ 低电平 | ≥ tOFF 典型 10 ms | 20 ms | 30 ms |
+| 首轮失败重试 | — | 低/高 50/50 ms | 不变 |
+| I²C 低电平 tLOW | 400 kHz 模式 ≥ 1.3 µs | **1.25 µs（400 kHz）**；**0.5 µs 零余量（1 MHz）** | **1.44 µs（347.8 kHz）** |
+
+- **reinit 的 pop 根因**：`fs_sleep()` 一直是 `SYSCTRL=PD → 30 ms → PDN 低`，但 `amp init` 走的是
+  「从任意状态直接拉 SDZ」。若当时在放音，等于把 Class-D 硬切断，手册 8.2 明确要求先等 30 ms。
+  现在先写 `SYSCTRL=0x0100(HiZ)` → 30 ms → 再拉 PDN；芯片本来就在睡眠（`was_down`）时跳过，
+  因为 SDZ 已低、I2C 不可用，硬发只会打印一条无意义的 FAIL。
+- **I²C 速率**：48 MHz PCLK1 下半个 SCL 周期 = `SCLx + SCLD + 1` 个 PCLK1。400 kHz 请求得
+  `SCLx=56` → 60 拍 = 1.25 µs，比手册 tLOW 1.3 µs 少 50 ns；1 MHz 请求得 24 拍 = 500 ns
+  正好等于下限（零余量），且该档 tR 要求 ≤ 120 ns，板上 4.7 kΩ 上拉 × 50 pF 约 200 ns 超规。
+  统一改 `I2C2_SPEED_HZ=350000`（`SCLx=65`，`CLKCTRL=0x00304141`，实测 347.8 kHz，tLOW 1.44 µs）。
+  两个工程此前速率不一致（裸机 1 MHz / RT 400 kHz），现已一致。
+- **未改的两处**：`PWRCTRL` 软复位后的 10 ms（手册未规定，与 FAE 参考驱动一致，
+  若要更稳可轮询 `CHIPINI(0x0E)` 的 INIFINISH/INIOK）；`board_delay_ms()` 仍是忙等空循环
+  （反汇编约 10 周期/轮 × 4800 轮 ≈ 1 ms，受 Flash 等待和中断影响 ±20%，目前不作为精确计时依据）。
+- **实测**（裸机 COM6，OpenOCD 烧录 `Verified OK`）：
+  - `verify_all.py` **20/20 PASS**，`[CLI] ... i2c=347kHz`，`err=0`；
+  - `amp init` 在 PLAY 状态触发：`[FS] reinit: PDN low 30 ms -> high 40 ms` → `DEVID=0x2019 OK`
+    → `full load OK: 308 word(s)/ch, 1289 I2C write(s)` → `reinit OK, state=3`，无 soft-off FAIL；
+  - `eq_bench.py` 7/7，平均 **251 ms**（400 kHz 时 239 ms，+5%），`err=0`。
+- **体积**：裸机 text 34660 / data 156 / bss 2316（+40 B）；RT text 41708 / data 280 / bss 6696（+40 B）。
+
+---
+
 ## 7. 遗留事项与风险
 
 - **无声问题**：本工程只负责功放初始化与协议控制，I2S 音频源（BCLK/LRCLK/DIN）需 host 侧提供，且必须按 3.072MHz / 32 bit slot 对接；另外阶段十二已修复 ACCKEY 未解锁导致的 CRAM 写入无效。两项需实测确认。
@@ -485,7 +592,7 @@ make CFLAGS+=-DI2C2_SPEED_HZ=1000000
 - **未提交改动**：当前新目录所有改动均为未提交状态（`git status` 大量 M），需要时执行 `git add -A && git commit`。
 - **裸机切换**：已做成自动化开关（`.ifdef USE_RTTHREAD` + `--defsym`），无需手改 startup。
 - **I2C 间隔**：`i2c2_bus_settle()` 约 1 ms，循环数按 `system_core_clock` 自动缩放（8 MHz→2000，48 MHz→12000），换主频不用改；换板若再现 ACKFAIL，优先调大该值或降低 I2C 速率。
-- **1 MHz 的前提**：PCLK1 必须 ≥ 10 MHz。当前默认 `CLOCK_PROFILE_PLL_HICK48`（APB1 = 48 MHz）满足；若改回 `HICK8`，`i2cspeed` 会如实显示 800 kHz 上限。
+- **I2C 速率**：默认 350 kHz（阶段二十八按手册 tLOW ≥1.3 µs 核算后下调）。PCLK1 必须 ≥ 10 MHz 才能上到 1 MHz；当前默认 `CLOCK_PROFILE_PLL_HICK48`（APB1 = 48 MHz）满足，但 1 MHz 档的 tR ≤120 ns 与板上 4.7 kΩ 上拉不匹配，不建议用。若改回 `HICK8`，`i2cspeed` 会如实显示 800 kHz 上限。
 - **四种音效曲线进度**：VOICE 已是独立曲线（`2026_12_13_11:37`）；STD（`2026_12_12_15:30`，normal 模式那版）与 TREBLE（`2026_12_11_22:25`，原始默认）的 EQ 段完全相同，听感一致；BYPASS 目前是 STD 的拷贝占位（`fs21xx_params_bypass.h`），默认曲线导出后放进 `src/eq_conf/` 双击 `convert_eq.bat` 即生效，无需改代码。
 - **BYPASS 语义**：已从「关 DSP 数字旁路」改为「加载默认 EQ 表」，`unmute` 会退回 STD；若产品仍需真正的 DSP 关闭状态，需要另外加一个命令，不能复用 `0x20`。
 - **主频变更影响**：默认从 8 MHz 提到 48 MHz，功耗上升，且 LDO 1.2 V + Flash 1WS 成为必需（`ldo_1v2_enable()` / `flash_wait_set()` 已在 profile 内处理）；若产品对功耗敏感，可回 `HICK8` 并接受 800 kHz 的 I2C 上限。

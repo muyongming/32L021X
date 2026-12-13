@@ -64,6 +64,37 @@
  * General mode + L/R link writes both channels at the same address. */
 #define FS_DACEQA_LR_LINK   0x4000U
 
+/* PDN/SDZ toggle used by the host "init" command (fs2105se_reinit()).
+ * Datasheet 8.2 (Power Up/Down Sequence):
+ *   - SDZ low triggers power-down then reset to shutdown; tOFF is typ 10 ms.
+ *   - Before removing SDZ the output must be ramped down and >= 30 ms waited
+ *     (the time depends on LRCLK, digital volume and its ramp rate).
+ *   - After SDZ returns high, >= 10 ms must elapse before the first I2C
+ *     access; tON from shutdown to full operation is typ 36 ms.
+ * 30/40 ms covers the 30 ms ramp, the 10 ms tOFF and the 36 ms tON with
+ * margin, and costs 70 ms only when a re-init is actually requested. */
+#ifndef FS_PDN_OFF_MS
+#define FS_PDN_OFF_MS       30U
+#endif
+#ifndef FS_PDN_ON_MS
+#define FS_PDN_ON_MS        40U
+#endif
+
+/* Cold-boot self-healing.  At power-on the amplifier rail can still be rising
+ * while the MCU is already running (the MCU's own LDO/BOR trips later than the
+ * amp supply), so the first DEVID read or the first preset word may be
+ * NACKed and the board would come up silent until someone sent "init".
+ * On any load failure cycle PDN and try again instead of giving up. */
+#ifndef FS_INIT_RETRY
+#define FS_INIT_RETRY       3U     /* extra attempts after the first one */
+#endif
+#ifndef FS_INIT_RETRY_OFF_MS
+#define FS_INIT_RETRY_OFF_MS 50U   /* PDN low per retry */
+#endif
+#ifndef FS_INIT_RETRY_ON_MS
+#define FS_INIT_RETRY_ON_MS 50U    /* wait after PDN high per retry */
+#endif
+
 /* ---- Weak EQ tables ----
  * Assumed coefficient format: 32-bit Q31, five words per biquad in the order
  * b0, b1, b2, a1, a2.  Flat/identity biquad: b0 = 1.0 (0x7FFFFFFF), rest 0.
@@ -146,8 +177,10 @@ int fs2105se_reg_read16(uint8_t reg, uint16_t *value)
 {
     int ret = i2c2_reg_read16(FS2105SE_ADDR7, reg, value, 0U);
 #if FS_REG_DEBUG
+    /* i2c2_reg_read16() leaves *value untouched on failure, so printing it
+     * would dump whatever the caller happened to have in that variable. */
     printf("[FS] R %s=%04X %s\r\n", fs_reg_name(reg),
-           (value != 0) ? (unsigned int)*value : 0U,
+           ((ret == I2C_OK) && (value != 0)) ? (unsigned int)*value : 0U,
            (ret == I2C_OK) ? "OK" : i2c2_err_str(ret));
 #endif
     return ret;
@@ -158,21 +191,41 @@ void fs2105se_pdn(uint8_t high)
     if (high)
     {
         board_gpio_set(FS2105SE_PDN_PORT, FS2105SE_PDN_PIN);
+        /* SDZ high: the part is powered but still sits at its power-on
+         * defaults - nothing has been downloaded yet.  Reflect that here so a
+         * caller can never mistake an unconfigured chip for a playing one. */
+        fs_powered_down = 0U;
+        amp_set_state(AMP_STATE_UNKNOWN);
     }
     else
     {
         board_gpio_clear(FS2105SE_PDN_PORT, FS2105SE_PDN_PIN);
+        /* SDZ low is a full reset.  Every software shadow that describes the
+         * chip's contents dies with it, and they are dropped HERE rather than
+         * in each caller, so no path can forget one:
+         *   chip_set / cur_loaded  -> next load is a full EQ rewrite
+         *   fs_dac_muted           -> DACCTRL is back at 222Ch
+         *   fs_vol_armed           -> LVOL/RVOL/WVOL are back at 0 dB
+         *   fs_unmute_*            -> no deferred unmute can survive
+         *   fs2105se_devid         -> ID must be re-read
+         *   amp_state              -> SLEEP (the outputs are off) */
+        fs_powered_down = 1U;
+        fs2105se_devid = 0U;
+        fs2105se_preset_forget();
+        amp_set_state(AMP_STATE_SLEEP);
     }
 }
 
-static void fs_pdn_init(void)
+/* Configure PA5 as a push-pull output and leave the amplifier in shutdown.
+ * The caller owns the timing: a cold power-up wants a long low period for the
+ * rails to settle, a re-init only needs the datasheet tOFF. */
+static void fs_pdn_gpio_init(void)
 {
     CRM->ahben_bit.gpioaen = TRUE;
     board_gpio_mode(FS2105SE_PDN_PORT, FS2105SE_PDN_PIN, GPIO_MODE_OUTPUT);
     board_gpio_omode(FS2105SE_PDN_PORT, FS2105SE_PDN_PIN, GPIO_OUTPUT_PUSH_PULL);
     board_gpio_drive(FS2105SE_PDN_PORT, FS2105SE_PDN_PIN, GPIO_DRIVE_STRENGTH_STRONGER);
     fs2105se_pdn(0U);            /* keep the amplifier in shutdown while configuring */
-    board_delay_ms(500U);
 }
 
 /* The official tuning-tool export carries the complete DSP configuration,
@@ -213,9 +266,25 @@ static int fs_eq_write(const uint32_t *table)
 }
 #endif /* !FS_USE_OFFICIAL_PRESET */
 
+/* Commands that talk to the chip over I2C must not run while SDZ is low: the
+ * part is unpowered, every transfer NACKs, and the resulting AMP_STATE_UNKNOWN
+ * would destroy the one fact that still matters -- the amp is asleep and can
+ * only come back through a full re-init.  Refuse loudly and keep SLEEP. */
+static int fs_awake(const char *what)
+{
+    if (fs_powered_down != 0U)
+    {
+        printf("[FS] %s ignored: amp asleep (SDZ low)\r\n", what);
+        return 0;
+    }
+    return 1;
+}
+
 static void fs_set_eq(amp_eq_t eq)
 {
     amp_state_t state;
+
+    if (fs_awake("EQ") == 0) { return; }
 
     switch (eq)
     {
@@ -274,6 +343,13 @@ static void fs_set_mute(uint8_t mute)
     {
         /* A new MUTE overrides a deferred unmute. */
         fs2105se_unmute_cancel();
+        /* Already silent (SDZ low): writing SYSCTRL would only NACK and turn
+         * the reported state into UNKNOWN, losing the SLEEP marker. */
+        if (fs_powered_down != 0U)
+        {
+            printf("[FS] mute ignored: amp asleep (SDZ low)\r\n");
+            return;
+        }
     }
 
     if (!mute)
@@ -284,10 +360,13 @@ static void fs_set_mute(uint8_t mute)
 
         /* 1) Waking from Sleep requires SDZ high + full re-init (preset,
          *    DEVID, register table).  Use the independent power flag, not
-         *    amp_state (EQ commands overwrite the latter). */
-        if (fs_powered_down)
+         *    amp_state (EQ commands overwrite the latter).  UNKNOWN is
+         *    treated the same way: the last init never completed, so the
+         *    chip holds nothing we could switch to PLAY. */
+        if ((fs_powered_down != 0U) || (amp_get_state() == AMP_STATE_UNKNOWN))
         {
-            printf("[FS] unmute: wake from SLEEP\r\n");
+            printf("[FS] unmute: full re-init (asleep=%u, state=%d)\r\n",
+                   (unsigned int)fs_powered_down, (int)amp_get_state());
             fs2105se_init();
             return;   /* fs2105se_init() ends in SYSCTRL=PLAY */
         }
@@ -343,19 +422,35 @@ static void fs_sleep(void)
     /* Sleep overrides a deferred unmute: do not let the poll timer switch the
      * chip back to PLAY after it has been powered down. */
     fs2105se_unmute_cancel();
+
+    /* A second SLEEP (or SLEEP right after the host pulled the rails) has no
+     * I2C partner: SDZ is already low, so the SYSCTRL write below would NACK,
+     * run three bus-recovery cycles and print a scary "FAIL".  The chip is
+     * already where the caller wants it. */
+    if (fs_powered_down != 0U)
+    {
+        amp_set_state(AMP_STATE_SLEEP);
+        printf("[FS] sleep: already asleep (SDZ low)\r\n");
+        return;
+    }
+
     /* Datasheet: wait ~30 ms after entering power-down before removing SDZ. */
     fs_wr_checked("sleep power-down", FS_REG_SYSCTRL, FS_SYS_POWER_DOWN);
-    board_delay_ms(30U);
-    fs2105se_pdn(0U);
-    fs_powered_down = 1U;
-    /* SDZ low resets the device: its CRAM no longer holds our coefficients,
-     * so the next init must do a full download (not an incremental patch). */
-    fs2105se_preset_forget();
+    /* SYSCTRL=PD already killed the outputs, so report SLEEP immediately:
+     * leaving PLAYING during the 30 ms ramp would let a status query (or an
+     * EQ command) see a state the chip is no longer in.  SDZ is pulled low
+     * unconditionally below, so SLEEP is the right answer either way. */
     amp_set_state(AMP_STATE_SLEEP);
+    board_delay_ms(30U);
+    /* SDZ low: full reset.  Drops every shadow (EQ table, DAC mute, armed
+     * volume fade, pending unmute, DEVID) and re-asserts SLEEP. */
+    fs2105se_pdn(0U);
+    printf("[FS] sleep: PDN low, state=%d\r\n", (int)amp_get_state());
 }
 
 static void fs_bypass(uint8_t on)
 {
+    if (fs_awake("BYPASS") == 0) { return; }
     /* BYPASS leaves through an EQ load / an explicit PLAY below; either way
      * the deferred unmute is resolved here, not by the poll timer. */
     fs2105se_unmute_cancel();
@@ -369,18 +464,21 @@ static void fs_bypass(uint8_t on)
     }
     else
     {
-        /* Leave BYPASS: DSP back on, standard tuning. */
+        /* Leave BYPASS: DSP back on, standard tuning.  fs_set_eq() already
+         * ends in PLAY (fs2105se_preset_reload) and reports EQ_STANDARD, so
+         * do not overwrite that with a bare PLAYING here. */
         fs_wr_checked("bypass-off DSPCFG", FS_REG_DSPCFG, FS_DSPCFG_DEFAULT);
         fs_set_eq(AMP_EQ_STANDARD);
         fs_wr_checked("bypass-off SYSCTRL", FS_REG_SYSCTRL, FS_SYS_PLAY);
-        amp_set_state(AMP_STATE_PLAYING);
     }
 }
 
 static void fs_init(void)
 {
-    fs2105se_unmute_cancel();
-    fs2105se_init();
+    /* Host "init" command: power-cycle through PDN and download everything
+     * again.  Works from any state (mid-load, bypass, mute) because the pin
+     * toggle puts the chip back at its power-on defaults. */
+    fs2105se_reinit();
 }
 
 static void fs_poll(void)
@@ -404,20 +502,26 @@ const amp_ops_t *fs2105se_ops_get(void)
     return &fs2105se_ops;
 }
 
-void fs2105se_init(void)
+/* Everything that has to run once the chip is out of reset: identify it,
+ * soft-reset the register map, download the complete preset (control
+ * registers + full L/R coefficient RAM), verify and finally enter PLAY.
+ * Shared by the cold-boot path and by a host-requested re-init.
+ *
+ * vol_fade != 0 means the host volume was captured before the PDN toggle;
+ * the guarded volume registers were therefore skipped by the download and are
+ * seeded at the first fade-in step right before PLAY, so the chip does not
+ * come back at the preset's 0 dB and then drop. */
+static int fs_chip_configure(uint8_t vol_fade)
 {
-    /* Make sure EA038 command handlers use this backend. */
-    amp_ops_install(&fs2105se_ops);
-    fs2105se_unmute_cancel();   /* fresh init: no unmute can be outstanding */
-    fs_powered_down = 0U;   /* SDZ will be driven high below */
+    int ret = I2C_OK;
 
-    fs_pdn_init();
-    fs2105se_pdn(1U);
-    board_delay_ms(200U);   /* datasheet: SDZ high -> >=10 ms before I2C */
-
-    /* Read chip ID (datasheet default DEVID is 0x2019) and report the result. */
+    /* Read chip ID (datasheet default DEVID is 0x2019) and report the result.
+     * Cleared first: a failed read must not leave the previous session's ID
+     * behind for the status command to report. */
     {
-        int id_ret = fs2105se_reg_read16(FS_REG_DEVID, &fs2105se_devid);
+        int id_ret;
+        fs2105se_devid = 0U;
+        id_ret = fs2105se_reg_read16(FS_REG_DEVID, &fs2105se_devid);
         if (id_ret == I2C_OK)
         {
             printf("[FS] DEVID=0x%04X %s\r\n", (unsigned int)fs2105se_devid,
@@ -436,8 +540,18 @@ void fs2105se_init(void)
     fs_wr_checked("reset release", FS_REG_PWRCTRL, 0x0000U);
 
     /* I2C soft reset wipes the DSP RAM: force a full download below instead of
-     * an incremental patch against what the chip held before. */
+     * an incremental patch against what the chip held before.  This also drops
+     * the volume-fade armed flag, so a caller that wants the host level back
+     * (re-init) has to re-arm it -- and it must happen HERE, before the
+     * download, or fs_vol_reg_guarded() will let the preset write 0xFF80 over
+     * 0x39/0x3A/0x3B and the fade target is lost. */
     fs2105se_preset_forget();
+#if FS_VOL_FADE_ENABLE
+    if (vol_fade != 0U)
+    {
+        fs2105se_volume_arm();
+    }
+#endif
 
 #if FS_USE_OFFICIAL_PRESET
     /* Load the official tool export: all registers + full L/R coefficient RAM.
@@ -447,17 +561,154 @@ void fs2105se_init(void)
     {
         i2c2_stats_dump();
         amp_set_state(AMP_STATE_UNKNOWN);
-        return;
+        return I2C_ERR_ACKFAIL;
     }
     i2c2_stats_dump();       /* show write counts + any I2C errors */
-    (void)fs2105se_preset_verify();   /* read back DEVID + sampled CRAM */
+    if (fs2105se_preset_verify() != 0)   /* read back DEVID + sampled CRAM */
+    {
+        ret = I2C_ERR_ACKFAIL;   /* a NACK during the load: worth a retry */
+    }
 #else
     (void)fs2105se_reg_write16(FS_REG_DSPCFG, FS_DSPCFG_DEFAULT);
     fs_set_eq(AMP_EQ_STANDARD);
 #endif
 
-    /* FAE amp_on(): SYSCTRL=PLAY then 30 ms settle before audio is expected. */
-    fs_wr_checked("init PLAY", FS_REG_SYSCTRL, FS_SYS_PLAY);
-    board_delay_ms(30U);
-    amp_set_state(AMP_STATE_PLAYING);
+#if FS_VOL_FADE_ENABLE
+    if (vol_fade != 0U)
+    {
+        (void)fs2105se_volume_fade_seed();   /* start quiet, fade in after PLAY */
+    }
+#else
+    (void)vol_fade;
+#endif
+
+    /* FAE amp_on(): SYSCTRL=PLAY then 30 ms settle before audio is expected.
+     * Claim PLAYING only when the table verified AND PLAY actually went in.
+     * Anything else leaves the amp in UNKNOWN, so a later UNMUTE runs a full
+     * re-init instead of pretending a half-loaded chip is playing. */
+    if ((ret == I2C_OK) &&
+        (fs2105se_reg_write16(FS_REG_SYSCTRL, FS_SYS_PLAY) == I2C_OK))
+    {
+        board_delay_ms(30U);
+        amp_set_state(AMP_STATE_PLAYING);
+#if FS_VOL_FADE_ENABLE
+        if (vol_fade != 0U)
+        {
+            (void)fs2105se_volume_fade_in();     /* back to the host's level */
+        }
+#endif
+    }
+    else
+    {
+        if (ret == I2C_OK) { ret = I2C_ERR_ACKFAIL; }
+#if FS_VOL_FADE_ENABLE
+        /* The download never finished: if the volume was seeded at the first
+         * fade step the DAC would sit ~18 dB down and the board would look
+         * "playing but almost silent".  fade_in() is a no-op when not armed. */
+        (void)fs2105se_volume_fade_in();
+#endif
+        amp_set_state(AMP_STATE_UNKNOWN);
+        printf("[FS] init: PLAY not entered, amp left in UNKNOWN\r\n");
+    }
+
+    return ret;
+}
+
+void fs2105se_init(void)
+{
+    uint8_t tries;
+    int ret;
+
+    /* Make sure EA038 command handlers use this backend. */
+    amp_ops_install(&fs2105se_ops);
+    fs2105se_unmute_cancel();   /* fresh init: no unmute can be outstanding */
+
+    /* fs_pdn_gpio_init() drives SDZ low first, which already resets every
+     * shadow (fs_powered_down = 1, devid = 0, full-table invalidation,
+     * AMP_STATE_SLEEP).  A cold boot therefore starts from a known-clean
+     * state instead of trusting the statics' power-on values. */
+    fs_pdn_gpio_init();
+    board_delay_ms(500U);       /* cold power-up: let the rails settle */
+    fs2105se_pdn(1U);           /* powered, unconfigured -> AMP_STATE_UNKNOWN */
+    board_delay_ms(200U);   /* datasheet: SDZ high -> >=10 ms before I2C */
+
+    ret = fs_chip_configure(0U);
+
+    /* Retry through PDN when the chip did not answer properly on the first
+     * pass.  Each attempt is a full power-on cycle, so a chip whose rail was
+     * still rising (or that latched a bad state) comes back clean. */
+    for (tries = 0U; (ret != I2C_OK) && (tries < FS_INIT_RETRY); tries++)
+    {
+        printf("[FS] init failed (%s), retry %u/%u: PDN low %u ms -> high %u ms\r\n",
+               i2c2_err_str(ret), (unsigned int)(tries + 1U),
+               (unsigned int)FS_INIT_RETRY,
+               (unsigned int)FS_INIT_RETRY_OFF_MS,
+               (unsigned int)FS_INIT_RETRY_ON_MS);
+        fs2105se_pdn(0U);
+        board_delay_ms(FS_INIT_RETRY_OFF_MS);
+        fs2105se_pdn(1U);
+        board_delay_ms(FS_INIT_RETRY_ON_MS);
+        ret = fs_chip_configure(0U);
+    }
+
+    if (ret == I2C_OK)
+    {
+        printf("[FS] init OK%s, state=%d\r\n",
+               (tries != 0U) ? " (after retry)" : "", (int)amp_get_state());
+    }
+    else
+    {
+        printf("[FS] init FAILED after %u retries, state=%d\r\n",
+               (unsigned int)FS_INIT_RETRY, (int)amp_get_state());
+    }
+}
+
+void fs2105se_reinit(void)
+{
+    uint8_t keep_vol;
+    uint8_t was_down;
+    int ret;
+
+    /* Same contract as fs2105se_init(): keep the backend installed and drop
+     * anything left over from a previous session. */
+    amp_ops_install(&fs2105se_ops);
+    fs2105se_unmute_cancel();
+    was_down = fs_powered_down;   /* SDZ already low: no I2C to talk to */
+
+    /* The PDN toggle clears LVOL/RVOL/WVOL back to 0 dB, so remember what the
+     * host had set while the chip is still alive.  When SDZ is already low
+     * there is nothing to read (every transfer would NACK and each failure
+     * costs a bus-recovery cycle): keep the value saved by the previous
+     * session, which is still the host's intent. */
+#if FS_VOL_FADE_ENABLE
+    keep_vol = 1U;
+    if (was_down == 0U)
+    {
+        (void)fs2105se_volume_capture();
+    }
+#else
+    keep_vol = 0U;
+#endif
+
+    printf("[FS] reinit: PDN low %u ms -> high %u ms\r\n",
+           (unsigned int)FS_PDN_OFF_MS, (unsigned int)FS_PDN_ON_MS);
+
+    /* Datasheet 8.2 Power Down: enter HiZ and wait >= 30 ms before removing
+     * SDZ.  Pulling SDZ low straight from PLAY cuts the Class-D stage
+     * mid-signal and pops the speaker -- the same reason fs_sleep() waits
+     * 30 ms.  Nothing to ramp when SDZ is already low (no I2C either). */
+    if (!was_down)
+    {
+        fs_wr_checked("reinit soft-off", FS_REG_SYSCTRL, FS_SYS_HIZ);
+        board_delay_ms(30U);             /* datasheet: >= 30 ms ramp-down */
+    }
+
+    fs_pdn_gpio_init();                  /* idempotent: PA5 stays an output */
+    board_delay_ms(FS_PDN_OFF_MS);       /* >= tOFF (10 ms typ) + margin */
+    fs2105se_pdn(1U);
+    board_delay_ms(FS_PDN_ON_MS);        /* >= max(10 ms, tON 36 ms) + margin */
+
+    ret = fs_chip_configure(keep_vol);
+    printf("[FS] reinit %s, state=%d\r\n",
+           (ret == I2C_OK) ? "OK" : i2c2_err_str(ret), (int)amp_get_state());
 }

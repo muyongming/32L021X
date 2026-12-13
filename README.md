@@ -125,29 +125,41 @@ I2C2 的 `CLKCTRL` 按当前 APB1 频率和目标 SCL 速率生成，因此切�
 
 ## I2C 速率配置
 
-FS2105SE 支持 Fast-mode Plus，SCL 最快 **1 MHz**。速率在两处可配：
+FS2105SE 支持 Fast-mode Plus，手册标称 SCL 最快 **1 MHz**，但**默认跑 350 kHz**——
+按手册 Table 8 核算过时序，48 MHz PCLK1 + 4.7 kΩ 上拉并不能满足 400 kHz / 1 MHz 两档：
+
+| 请求 | 实际分频 | 实际 SCL | tLOW | 手册要求 | 结论 |
+| --- | --- | --- | --- | --- | --- |
+| 1 MHz | `SCLx=20` | 1.0 MHz | 500 ns | tLOW ≥ 0.5 µs、tR ≤ 120 ns | tLOW 零余量；4.7 kΩ/50 pF 的 tR ≈ 200 ns **超规** |
+| 400 kHz | `SCLx=56` | 400 kHz | 1.25 µs | tLOW ≥ 1.3 µs | **差 50 ns，不合规** |
+| **350 kHz（默认）** | `SCLx=65` | **347.8 kHz** | **1.44 µs** | tLOW ≥ 1.3 µs | 合规，含 HICK48 ±1% 余量 |
+
+速率在两处可配：
 
 | 方式 | 用法 |
 | --- | --- |
-| 编译期 | `src/i2c.h` 的 `I2C2_SPEED_HZ`（默认 `400000`），或 `-DI2C2_SPEED_HZ=1000000` |
-| 运行期 | 调试口 `i2cspeed 400k` / `i2cspeed 1M` / `i2cspeed 1000000` / `i2cspeed 0x61A80`；不带参数则打印当前值 |
+| 编译期 | `src/i2c.h` 的 `I2C2_SPEED_HZ`（默认 `350000`），或 `-DI2C2_SPEED_HZ=400000` |
+| 运行期 | 调试口 `i2cspeed 350k` / `i2cspeed 400k` / `i2cspeed 1000000` / `i2cspeed 0x61A80`；不带参数则打印当前值 |
 
 `i2cspeed` 输出实际生效值，请求超出 PCLK1 能力时会被夹取：
 
 ```
+[CLI] i2c2 347kHz CLKCTRL=00304141     # 48 MHz PCLK1: SCLx=65
 [CLI] i2c2 400kHz CLKCTRL=00383838     # 48 MHz PCLK1: SCLx=56
 [CLI] i2c2 1000kHz CLKCTRL=00301414    # 48 MHz PCLK1: SCLx=20
 [CLI] i2c2 100kHz CLKCTRL=0030ECEC      # 48 MHz PCLK1: SCLx=236
 ```
 
-- 公式：`SCLx = round(PCLK1 / (2 x f_scl)) - (SCLD + 1)`，`SCLD` 固定 3；
+- 公式：`SCLx = round(PCLK1 / (2 x f_scl)) - (SCLD + 1)`，`SCLD` 固定 3；半个 SCL 周期 =
+  `SCLx + SCLD + 1` 个 PCLK1，低电平就是这半个周期，所以 **400 kHz 档在 48 MHz 下必然只有 1.25 µs**；
 - 范围夹取到 `I2C2_SPEED_MIN_HZ`(100 kHz) ～ `I2C2_SPEED_MAX_HZ`(1 MHz)，并受 SCLL/SCLH 8 位上限约束；
 - 切换时会短暂关闭 I2C2 再写 `CLKCTRL`，只能在两次传输之间调用（CLI 命令天然满足）；
 - 每次寄存器写之间的总线间隔（`i2c2_bus_settle()` ≈ 1 ms）按 HCLK 自动缩放，与 SCL 速率无关，
   这是 FS2105SE 消化控制字所需，不要因为提速就删掉。
 
-实测（48 MHz PCLK1，ST-Link + COM6）：100 kHz / 400 kHz / 1 MHz 下 `DEVID=0x2019`、
-1269 次系数写入 `err=0`、`[VERIFY] result: PASS`。
+实测（48 MHz PCLK1，ST-Link + COM6）：350 kHz 下 `DEVID=0x2019`、1289 次系数写入 `err=0`、
+`[VERIFY] result: PASS`，`eq_bench.py` 平均 251 ms（400 kHz 时为 239 ms）。1 MHz 虽然也能跑通
+`err=0`，但那是 4.7 kΩ 上拉在短线容下侥幸过关，**不建议**。
 
 ## EA038 串口协议（USART2）
 
@@ -201,9 +213,31 @@ MCU -> HOST : FF 55 |  STATUS_ID | LEN | DATA[LEN] | CHECK_SUM
 - **寄存器访问**：FS2105SE 每个寄存器是 16 位，写入顺序为 `REG, MSB, LSB`。
   `i2c2_reg_write16()` / `i2c2_reg_read16()` 已按此格式封装；读操作使用重复 START（Sr），
   符合手册的单寄存器读取时序。初始化时会读 `DEVID`（0x03，默认 0x2019）并通过调试串口打印。
-- **PDN/SDZ**：PA5 推挽输出，低电平关机并复位。上电流程：PDN 拉高 → 延时 ≥10 ms →
-  I2C 软复位 → 加载 EQ 系数 → `SYSCTRL=0x0300`（Play）。休眠流程：`SYSCTRL=0x0000` →
+- **PDN/SDZ**：PA5 推挽输出，低电平关机并复位。冷启动：PDN 低 500 ms（等电源建立）→ 拉高 →
+  200 ms → I2C 软复位 → 全量下载参数表 → `SYSCTRL=0x0300`（Play）。休眠：`SYSCTRL=0x0000` →
   延时 30 ms → PDN 拉低；下一次 Unmute/Init 会自动重新初始化。
+  对应手册 8.2：SDZ 拉高后 **≥10 ms** 才能访问 I2C（tON 典型 36 ms），断电前 **≥30 ms**
+  让数字音量 ramp 走完（否则 Class-D 被硬切断就是一声 pop），SDZ 低电平需覆盖 tOFF 典型 10 ms。
+- **Init 命令**（`amp init` / 协议 `CMD_AMP_INIT`）：先真拉一次 PDN——**先 `SYSCTRL=HiZ(0x0100)` →
+  等 30 ms**（手册 Power Down 的 ramp 要求，和 `amp sleep` 同一套），再低 `FS_PDN_OFF_MS`
+  （默认 **30 ms**，覆盖 tOFF 10 ms）→ 高 `FS_PDN_ON_MS`（默认 **40 ms**，覆盖 tON 36 ms，
+  也满足 SDZ 高后 ≥10 ms 再访问 I2C）——然后完整跑一遍 DEVID 读取 → 软复位 → 全量下载
+  26 个寄存器 + L/R 系数 RAM → 校验 → PLAY。
+  因为功率级和内部状态都被 PDN 复位，这条路径不依赖芯片之前处于什么状态：半写坏的 CRAM、
+  错乱的时钟、卡住的 DSP 都能拉回默认。PDN 会把音量寄存器（0x39/0x3A/0x3B）清回 0 dB，
+  所以拉低前先读住主机音量，下载时跳过这三个寄存器，回 PLAY 前写入第一档渐入值、PLAY 后
+  再渐入回原值，避免「先 0 dB 再掉下来」。若芯片本来就在睡眠（SDZ 已低、I2C 不可用），
+  跳过 HiZ 那一步以免打印无意义的 FAIL。日志：`[FS] reinit: PDN low 30 ms -> high 40 ms`
+  … `[FS] reinit OK, state=3`（3 = PLAYING）。
+- **上电自愈**：冷启动第一次下载不成功时（功放电源比 MCU 起得晚、首个寄存器 NACK），
+  `fs2105se_init()` 不再直接放弃，而是通过 PDN 重新上电再试，最多 `FS_INIT_RETRY`（默认 3）次，
+  每次 PDN 低/高各 `FS_INIT_RETRY_OFF_MS` / `FS_INIT_RETRY_ON_MS`（默认 50/50 ms）。
+  正常一次通过时零额外开销；重试过打印 `[FS] init OK (after retry)`，全失败才打印
+  `[FS] init FAILED after 3 retries, state=0`。
+- **串口工具注意**：板上的 CH340 把 DTR/RTS 接到了 NRST，串口助手**打开端口时会拉低复位**，
+  表现为启动日志重复出现几段、甚至停在 `build:` 之后就没了（此时功放 PDN 还没拉高，所以没声音）。
+  `flash/` 下所有脚本都已 `dtr=False; rts=False`；手动用串口助手时请取消 DTR/RTS 勾选，
+  或干脆把这两根线从 NRST 上断开。
 - **EA038 命令映射**：Mute=`SYSCTRL=0x0200`，Unmute=`0x0300`，Init=完整初始化，
   Sleep=Power Down + PDN 低。BYPASS 已改为「默认音效」：加载 `fs_preset_bypass` 那份默认 EQ
   参数表并进入 PLAY（这颗芯片没有模拟直通通路；早先「GDSPEN=0 关 DSP」的数字旁路已废弃——
@@ -231,8 +265,8 @@ MCU -> HOST : FF 55 |  STATUS_ID | LEN | DATA[LEN] | CHECK_SUM
   切换时若目标表与芯片现有数据完全相同，会跳过整片重载（日志 `[FS] EQ VOICE same as STD, no reload`）；
   数据不同时只写差异：逐字比较后按连续差异段推送（每段一次 `DACEQA` + 数据口连续写），
   控制寄存器表三份导出相同则整段跳过，日志形如 `[FS] patch OK: 62 word(s), 34 run(s) L+R, 167 I2C write(s)`。
-  实测（400 kHz，`eq_bench.py`，`err=0`）：STD ↔ TREBLE 48 次写 / 185 ms，
-  TREBLE → VOICE 200 次写 / 345 ms，VOICE → BYPASS 190 次写 / 335 ms，目标表与当前相同 15 ms
+  实测（350 kHz，`eq_bench.py`，`err=0`，平均 251 ms）：STD ↔ TREBLE 48 次写 / 184 ms，
+  TREBLE → VOICE 200 次写 / 347 ms，VOICE → BYPASS 190 次写 / 339 ms，目标表与当前相同 18 ms
   （原全量 1269 次写 / 约 3.9 s）。
   耗时大头是两头各一次数字音量渐变（8 步 × 2 ms），寄存器 / CRAM 写本身只有几十毫秒，
   且切换期间功率级不再上下电（见下一条）。
@@ -336,6 +370,31 @@ IMAGE=build/firmware.bin bash flash/flash.sh stlink
 可选环境变量：`OPENOCD=/path/to/openocd.exe`、`OPENOCD_SPEED=1800`（kHz）、
 `IMAGE=build/firmware.elf`、`AT32IDE_DIR=D:\AT32IDE`、`DRY_RUN=1`（只打印命令不烧录）。
 `.bin`/`.hex` 会自动加 `0x08000000` 基地址；`.elf` 按段自动烧写。烧完会校验并复位运行。
+
+### 打包成"一键烧录包"发给别人
+
+```bat
+flash\pack_release.bat              :: 编译 + 打包 + 出 zip
+flash\pack_release.bat --both       :: 裸机与 RT-Thread 固件放同一个包，烧录时选 1/2
+flash\pack_release.bat --no-build   :: 直接用现有 build\ 打包
+```
+
+产物是 `dist\AT32L021_FW_<时间>.zip`（约 1.9 MB，24 个文件）。解压后双击 `Flash.bat` 就能升级，
+接收方不需要 Python、串口助手或 AT32 IDE：
+
+```
+AT32L021_FW_.../  Flash.bat  README.txt  MANIFEST.txt  at32l021.cfg
+                  firmware/firmware.bin|.hex|.elf|.sha256
+                  tools/openocd.exe + tools/scripts（只留 4 个必需文件）
+                  msg/*.txt（中文提示）
+```
+
+- 探针 ST-Link / CMSIS-DAP 自动识别：先试 ST-Link，失败自动换 DAP-Link（`--stlink`/`--daplink` 可锁定）。
+- 写入即校验（OpenOCD `program ... verify`），并从 Flash 向量表启动；失败会打印日志末尾和排查清单。
+- `MANIFEST.txt` 记录 git 提交、固件大小、`build` 时间戳和 sha256，便于确认发出去的是哪一版。
+- `Flash.bat` 故意保持纯 ASCII，中文提示放在 `msg\*.txt` 用 `type` 输出：cmd 在 `chcp 65001`
+  下解析含中文的批处理行会吞掉下一行的 `echo`（已实测复现），拆开就不会踩这个坑。
+- 可选参数：`--name fw_v1.2`、`--no-elf`（更小）、`--keep`（保留解压目录）、`--out <目录>`。
 
 等价的手动命令示例（统一走那一份 cfg，变量在 `-f` 之前用 `-c` 设置）：
 
