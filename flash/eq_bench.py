@@ -51,8 +51,10 @@ def flash(args):
     except Exception:
         hold = None
 
-    cmd = [toolchain.ensure_openocd(), "-s", SCRIPTS,
-           "-f", os.path.join(SCRIPTS, "interface", "stlink.cfg"),
+    oc = toolchain.ensure_openocd()
+    scripts = toolchain.scripts_dir(oc)
+    cmd = [oc, "-s", scripts,
+           "-f", os.path.join(scripts, "interface", "stlink.cfg"),
            "-c", "transport select hla_swd",
            "-c", "adapter speed %d" % args.speed,
            "-c", "set image_path %s" % toolchain.image_arg(IMAGE),

@@ -86,9 +86,17 @@ if not defined OC (
 )
 
 rem Bundled scripts only supply interface/*.cfg; the target definition is in
-rem the single unified cfg below, never scripts/target/.
+rem the single unified cfg below, never scripts/target/.  When OpenOCD came from
+rem %OPENOCD% / PATH its scripts usually sit next to the binary, so look there.
+set "OC_DIR=%~dp0"
+for %%O in ("%OC%") do set "OC_DIR=%%~dpO"
+set "SCRIPTS_DIR="
+if exist "%BUNDLED_SCRIPTS%\interface\stlink.cfg" set "SCRIPTS_DIR=%BUNDLED_SCRIPTS%"
+if not defined SCRIPTS_DIR if exist "%OC_DIR%scripts\interface\stlink.cfg" set "SCRIPTS_DIR=%OC_DIR%scripts"
+if not defined SCRIPTS_DIR if exist "%OC_DIR%..\scripts\interface\stlink.cfg" set "SCRIPTS_DIR=%OC_DIR%..\scripts"
+if not defined SCRIPTS_DIR if exist "%OC_DIR%..\share\openocd\scripts\interface\stlink.cfg" set "SCRIPTS_DIR=%OC_DIR%..\share\openocd\scripts"
 set "SCRIPTS_ARG="
-if exist "%BUNDLED_SCRIPTS%\interface\stlink.cfg" set SCRIPTS_ARG=-s "%BUNDLED_SCRIPTS%"
+if defined SCRIPTS_DIR set SCRIPTS_ARG=-s "%SCRIPTS_DIR%"
 
 if not exist "%UNIFIED_CFG%" (
     echo error: OpenOCD config not found: %UNIFIED_CFG%
