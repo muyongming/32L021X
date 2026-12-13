@@ -109,7 +109,7 @@ make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 
 `.workflow/MasterPipeline.yml` 是 Gitee Go 流水线配置。在 Gitee 仓库的「服务 → Gitee Go」开通后（个人账号有免费构建时长），推送即自动编译：
 
-- **触发**：push 到 `main`（RT-Thread 工程另加 `rt-thread`）。
+- **触发**：push 到 `main` 或 `rt-thread`——同一个仓库用两个分支装两个工程，两份配置都写了这两个分支，免得平台按默认分支读配置时漏掉另一个。
 - **构建**：`build@gcc` 插件基于 Ubuntu 20.04，在命令中安装 `gcc-arm-none-eabi`、newlib-nano、`make`、`zip`，然后执行 `bash ci/linux.sh all x8`——与 GitHub Actions 完全相同的检查：LF 换行/可执行位/`bash -n`/`py_compile`/`--help`/OpenOCD 缺失时干净报错/`build.sh` 缺工具链报错，再跑主机协议测试，最后用 `build.sh` 与 `make` 各编一遍并打包。
 - **不联网**：`OPENOCD_NO_DOWNLOAD=1`，CI 只验证「没有 OpenOCD 时给出可操作提示」，不会去下载工具；`--help` 也不再要求装 pyserial（依赖延迟到真正开串口时才检查）。
 - **注意**：Gitee Go 每个 step 是独立容器，`apt` 装的工具链不会留到下一个 step，所以安装与编译必须在同一个 step 内完成。

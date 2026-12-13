@@ -6,6 +6,7 @@ displayName: 'AT32L021 + RT-Thread 固件：编译 + 脚本自检'
 # Gitee Go：需先在仓库「服务 → Gitee Go」开通流水线，push 才会触发。
 # 校验步骤与 GitHub Actions 共用 ci/linux.sh，避免两边命令各写一套后漂移
 #（之前 build.sh 手写源文件列表、host test 缺 UART 桩，都是这样漏掉的）。
+# 两个分支都触发（原因同裸机工程的同名文件：防平台按默认分支读配置）
 triggers:
   push:
     branches:
