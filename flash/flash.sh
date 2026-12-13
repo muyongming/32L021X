@@ -19,6 +19,9 @@
 #   OPENOCD_SPEED        SWD clock in kHz (default 400)
 #   IMAGE                firmware image (default build/firmware.elf)
 #   DRY_RUN              set to 1 to print the command without flashing
+#   FLASH_COLOR          auto (default) | always | never
+#                        auto = colours only on a real terminal and when NO_COLOR
+#                        is unset; --color / --no-color override it per run
 #
 # OpenOCD lookup order: $OPENOCD -> bundled tools/artery-openocd -> PATH ->
 # usual install dirs -> auto-download into tools/artery-openocd (via
@@ -53,6 +56,45 @@ ERASE_ONLY=0
 IMAGE="${IMAGE:-build/firmware.elf}"
 SPEED="${OPENOCD_SPEED:-400}"
 
+# ---- terminal colour -------------------------------------------------------
+# Three modes, like most CLI tools:
+#   auto   colours only when stdout/stderr are terminals, TERM is not dumb and
+#          NO_COLOR is unset (https://no-color.org)
+#   always force on -- needed in CI logs that lose the TTY bit, or in a Windows
+#          console that has VT processing enabled
+#   never  plain text
+# Switch per run with --color / --no-color, or globally with FLASH_COLOR=...
+COLOR_MODE="${FLASH_COLOR:-auto}"
+for _arg in "$@"; do
+    case "$_arg" in
+        --color)    COLOR_MODE=always ;;
+        --no-color) COLOR_MODE=never ;;
+    esac
+done
+case "$COLOR_MODE" in
+    always) COLOR_ON=1 ;;
+    never)  COLOR_ON=0 ;;
+    *)
+        if [[ -t 1 && -t 2 && -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" ]]; then
+            COLOR_ON=1
+        else
+            COLOR_ON=0
+        fi
+        ;;
+esac
+if [[ "$COLOR_ON" -eq 1 ]]; then
+    C_ERR=$'\033[91m'; C_OK=$'\033[92m'; C_INFO=$'\033[96m'
+    C_WARN=$'\033[93m'; C_DIM=$'\033[90m'; C_OFF=$'\033[0m'
+else
+    C_ERR=""; C_OK=""; C_INFO=""; C_WARN=""; C_DIM=""; C_OFF=""
+fi
+
+info() { printf '%s==>%s %s\n' "$C_INFO" "$C_OFF" "$*"; }
+ok()   { printf '%s  ok%s %s\n' "$C_OK" "$C_OFF" "$*"; }
+warn() { printf '%swarn:%s %s\n' "$C_WARN" "$C_OFF" "$*" >&2; }
+err()  { printf '%serror:%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; }
+hint() { printf '%s%s%s\n' "$C_DIM" "$*" "$C_OFF" >&2; }
+
 usage() {
     cat <<EOF
 Usage: bash flash/flash.sh <daplink|stlink> [options]
@@ -60,6 +102,8 @@ Usage: bash flash/flash.sh <daplink|stlink> [options]
 Options:
   --erase          Erase flash only (no firmware written)
   --image FILE     Firmware image (default: build/firmware.elf)
+  --color          Force coloured output (same as FLASH_COLOR=always)
+  --no-color       Plain output (same as FLASH_COLOR=never)
   -h, --help       Show this help
 
 Examples:
@@ -73,12 +117,12 @@ EOF
 auto_download() {
     if [[ "${OPENOCD_NO_DOWNLOAD:-}" =~ ^(1|true|yes|on)$ ||
           "${OPENOCD_OFFLINE:-}" =~ ^(1|true|yes|on)$ ]]; then
-        echo "hint: OpenOCD auto-download disabled (OPENOCD_NO_DOWNLOAD/OPENOCD_OFFLINE)" >&2
+        hint "OpenOCD auto-download disabled (OPENOCD_NO_DOWNLOAD/OPENOCD_OFFLINE)"
         return 1
     fi
     local helper="$SCRIPT_DIR/get_openocd.py"
     if [[ ! -f "$helper" ]]; then
-        echo "hint: $helper missing - cannot auto-download OpenOCD" >&2
+        hint "$helper missing - cannot auto-download OpenOCD"
         return 1
     fi
     local py="" c
@@ -89,7 +133,7 @@ auto_download() {
         fi
     done
     if [[ -z "$py" ]]; then
-        echo "hint: no python found - cannot auto-download OpenOCD" >&2
+        hint "no python found - cannot auto-download OpenOCD"
         return 1
     fi
 
@@ -98,7 +142,7 @@ auto_download() {
         printf '%s\n' "$out"
         return 0
     fi
-    echo "hint: OpenOCD download failed (see log above); or export OPENOCD=/path/to/openocd" >&2
+    hint "OpenOCD download failed (see log above); or export OPENOCD=/path/to/openocd"
     return 1
 }
 
@@ -112,7 +156,7 @@ find_openocd() {
             printf '%s\n' "$OPENOCD"
             return
         fi
-        echo "error: OPENOCD='$OPENOCD' not found" >&2
+        err "OPENOCD='$OPENOCD' not found"
         exit 2
     fi
 
@@ -167,14 +211,14 @@ find_openocd() {
     fi
 
     cat >&2 <<EOF
-error: OpenOCD not found.
-Looked for a bundled build under: $BUNDLE/bin-*/
+${C_ERR}error:${C_OFF} OpenOCD not found.
+${C_DIM}Looked for a bundled build under: $BUNDLE/bin-*/
                 'openocd' in PATH, the usual install dirs, and tried to
                 download it (blocked by OPENOCD_NO_DOWNLOAD or no network).
 Alternatively set OPENOCD=/path/to/openocd(.exe) (or AT32IDE_DIR), or run
   python flash/get_openocd.py
-to fetch the Artery build manually.
-Mainline OpenOCD does NOT support AT32L021 flash.
+to fetch the Artery build manually.${C_OFF}
+${C_WARN}Mainline OpenOCD does NOT support AT32L021 flash.${C_OFF}
 EOF
     exit 2
 }
@@ -189,18 +233,21 @@ while [[ $# -gt 0 ]]; do
             ;;
         --image)
             if [[ $# -lt 2 ]]; then
-                echo "error: --image needs a file argument" >&2
+                err "--image needs a file argument"
                 exit 2
             fi
             IMAGE="$2"
             shift
+            ;;
+        --color|--no-color)
+            : # already applied by the pre-scan at the top
             ;;
         -h|--help)
             usage
             exit 0
             ;;
         *)
-            echo "error: unknown argument: $1" >&2
+            err "unknown argument: $1"
             usage >&2
             exit 2
             ;;
@@ -216,8 +263,8 @@ fi
 cd "$ROOT"
 
 if [[ "$ERASE_ONLY" -eq 0 && ! -f "$IMAGE" ]]; then
-    echo "error: firmware image not found: $ROOT/$IMAGE" >&2
-    echo "hint: run 'bash build.sh' first, or pass --image FILE" >&2
+    err "firmware image not found: $ROOT/$IMAGE"
+    hint "run 'bash build.sh' first, or pass --image FILE"
     exit 2
 fi
 
@@ -225,7 +272,7 @@ OC="$(find_openocd)"
 
 # The single unified cfg (chip + flash + vector-table start) lives in flash/.
 if [[ ! -f "$UNIFIED_CFG" ]]; then
-    echo "error: OpenOCD config not found: $UNIFIED_CFG" >&2
+    err "OpenOCD config not found: $UNIFIED_CFG"
     exit 2
 fi
 
@@ -281,11 +328,28 @@ fi
 args+=(-f "$UNIFIED_CFG")
 
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
-    printf 'DRY RUN: '
+    printf '%sDRY RUN:%s ' "$C_INFO" "$C_OFF"
     printf '%q ' "$OC" "${args[@]}"
     printf '\n'
     exit 0
 fi
 
-echo "Flashing $IMAGE via $PROFILE ($TRANSPORT) with $OC"
-"$OC" "${args[@]}"
+if [[ "$ERASE_ONLY" -eq 1 ]]; then
+    info "Erasing flash via $PROFILE ($TRANSPORT) with $OC"
+else
+    info "Flashing $IMAGE via $PROFILE ($TRANSPORT) with $OC"
+fi
+
+# Green on success, red on failure: OpenOCD's own output stays untouched, only
+# the verdict line is coloured so a failed run is obvious at a glance.
+if "$OC" "${args[@]}"; then
+    if [[ "$ERASE_ONLY" -eq 1 ]]; then
+        ok "erase done"
+    else
+        ok "flash done - firmware written and verified"
+    fi
+else
+    rc=$?
+    err "flash FAILED (OpenOCD exit code $rc)"
+    exit "$rc"
+fi
