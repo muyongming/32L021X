@@ -24,8 +24,16 @@ if _HERE not in sys.path:
 
 import toolchain
 
-toolchain.require_pyserial()
-import serial  # noqa: E402
+# pyserial 延迟到真正开串口时再导入：`--help` 不该因为没装依赖就失败，
+# CI 也就不必为了跑一次 --help 去联网 pip install pyserial。
+serial = None
+
+
+def _ensure_serial():
+    global serial
+    if serial is None:
+        serial = toolchain.require_pyserial()
+    return serial
 
 REPO = toolchain.REPO
 SCRIPTS = toolchain.SCRIPTS
@@ -90,6 +98,7 @@ def main():
     ap.add_argument("--script", action="store_true", help="run built-in demo sequence")
     ap.add_argument("--wait", type=float, default=0.5, help="seconds to wait per command")
     args = ap.parse_args()
+    _ensure_serial()
 
     if args.flash:
         rc = flash_and_reset(args)

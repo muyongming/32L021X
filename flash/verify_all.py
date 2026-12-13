@@ -30,8 +30,16 @@ if _HERE not in sys.path:
 
 import toolchain
 
-toolchain.require_pyserial()
-import serial  # noqa: E402
+# pyserial 延迟到真正开串口时再导入：`--help` 不该因为没装依赖就失败，
+# CI 也就不必为了跑一次 --help 去联网 pip install pyserial。
+serial = None
+
+
+def _ensure_serial():
+    global serial
+    if serial is None:
+        serial = toolchain.require_pyserial()
+    return serial
 
 RESULTS = []
 
@@ -88,6 +96,7 @@ def main():
                     help="全量重载/连发等待秒数（默认 4.0）")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
+    _ensure_serial()
 
     try:
         ser = serial.Serial(args.port, args.baud, timeout=0.05)
