@@ -40,8 +40,19 @@ jobs:
       - name: Show toolchain version
         run: arm-none-eabi-gcc --version | head -n 1
 
-      - name: Build firmware (${{ matrix.density }})
-        run: bash build.sh ${{ matrix.density }}
+      # Both entry points are gated: build.sh is what CI and first-time Linux
+      # users run, the Makefile is what everyone runs locally.  They have
+      # drifted apart before (hand-kept source lists), so build both.
+      - name: Build firmware with build.sh (${{ matrix.density }})
+        run: |
+          bash build.sh ${{ matrix.density }}
+          arm-none-eabi-size build/firmware.elf
+
+      - name: Build firmware with make
+        run: |
+          make clean
+          make
+          arm-none-eabi-size build/firmware.elf
 
       - name: Package firmware with flashing scripts
         run: |
