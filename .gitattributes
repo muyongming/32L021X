@@ -19,23 +19,18 @@
 *.yml   text eol=lf
 *.yaml  text eol=lf
 
-# Build system: a CRLF Makefile is a hard error on Linux (`missing separator`),
-# and a CRLF linker script / OpenOCD cfg can corrupt string literals.
+# GNU make on Linux rejects a CRLF Makefile with "missing separator", so this
+# one is mandatory.  Linker scripts (*.ld), startup assembly (*.s) and OpenOCD
+# configs (*.cfg) are parsed by tools that accept CRLF, and rewriting them here
+# would just churn the diff, so they are left alone.
 Makefile    text eol=lf
 makefile    text eol=lf
 GNUmakefile text eol=lf
 *.mk        text eol=lf
-*.ld        text eol=lf
-*.cfg       text eol=lf
-*.s         text eol=lf
-*.S         text eol=lf
 
-# C sources / headers / docs
-*.c     text eol=lf
-*.h     text eol=lf
-*.md    text eol=lf
-*.txt   text eol=lf
-*.json  text eol=lf
+# C sources are deliberately NOT listed: CRLF and LF both compile, and the
+# vendor CMSIS headers are CRLF, so forcing *.c/*.h would rewrite thousands of
+# untouched lines for zero benefit.  They stay exactly as stored.
 
 # --- consumed by cmd.exe: must be CRLF -------------------------------------
 # cmd.exe mis-parses LF-only batch files inside multi-line blocks (goto/if/`(`),
