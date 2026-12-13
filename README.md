@@ -114,7 +114,8 @@ make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 - **不联网**：`OPENOCD_NO_DOWNLOAD=1`，CI 只验证「没有 OpenOCD 时给出可操作提示」，不会去下载工具；`--help` 也不再要求装 pyserial（依赖延迟到真正开串口时才检查）。
 - **注意**：Gitee Go 每个 step 是独立容器，`apt` 装的工具链不会留到下一个 step，所以安装与编译必须在同一个 step 内完成。
 - **产物包**：`artifacts/x8/` 含 `firmware.elf/.bin/.hex` + `FLASH.md` + `flash/`（烧录脚本与 OpenOCD 配置），并额外生成 `at32l021-x8-flash.zip`，开箱即可烧录。
-- **制品**：`publish@general_artifacts` 把整个 `artifacts/` 上传到默认制品库 `at32l021-firmware`，可在 Gitee Go「发布记录」下载。
+- **制品**：`publish@general_artifacts` 把整个 `artifacts/` 上传到默认制品库 `at32l021_rtthread_firmware`，可在 Gitee Go「发布记录」下载。制品名只用小写字母、数字和下划线：带连字符时平台生成下载地址会出错（实测 `my-app` 取到的是 `app`），表现为日志里 `uploaded successfully!` 紧跟 `get artifact download url fail!`；两个工程也不能同名，因为两个分支共用同一个仓库的默认制品库。
+- **若制品库本身不可用**：报同一个错说明是平台侧问题，删掉 `publish_firmware` 这一步即可（编译与测试不受影响）——固件 zip 仍以构建产物暂存 7 天，可从流水线运行详情页下载，GitHub Actions 侧另有保留 30 天的长期产物。
 - 两份 CI 配置并存互不干扰：GitHub 不执行 `.workflow/`，Gitee 也不执行 `.github/`。
 
 ## 默认引脚与功能

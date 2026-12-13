@@ -60,10 +60,12 @@ stages:
             path:
               - ./artifacts
 
+      # 同裸机工程：制品名避开连字符（Gitee Go 带连字符时取下载地址会失败），
+      # 且与裸机工程取不同的名字 —— 两个分支共用同一个仓库的默认制品库。
       - step: publish@general_artifacts
         name: publish_firmware
         displayName: 上传固件制品
         dependArtifact: FIRMWARE_BINARIES
         artifactRepository: default
-        artifactName: at32l021-firmware
+        artifactName: at32l021_rtthread_firmware
         dependsOn: build_firmware
