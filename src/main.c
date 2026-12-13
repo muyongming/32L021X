@@ -84,6 +84,8 @@ int main(void)
 
     i2c2_init();
 
+    board_delay_ms(500U);  /* wait for the FS2105SE to power up after reset */
+
     fs2105se_init();   /* PA5 PDN + FS2105SE register setup, installs amp ops */
 
     proto_init();

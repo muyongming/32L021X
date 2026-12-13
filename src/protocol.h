@@ -113,7 +113,10 @@ extern const uint8_t proto_command_count;
 
 void proto_init(void);
 void proto_poll(void);                 /* drain UART RX and feed the parser */
-void proto_feed(uint8_t byte);         /* feed one byte (polling or ISR safe) */
+/* Feed one received byte.  MAIN-LOOP CONTEXT ONLY: the byte that completes a
+ * frame dispatches the handler in place, and handlers print and/or block on
+ * I2C.  Never call this from the UART RX ISR. */
+void proto_feed(uint8_t byte);
 proto_status_t proto_send(uint8_t id, const uint8_t *data, uint8_t len);
 proto_status_t proto_last_error(void);
 void proto_set_error_callback(void (*cb)(proto_status_t status, uint8_t id));

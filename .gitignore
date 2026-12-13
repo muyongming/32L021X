@@ -12,3 +12,5 @@ __pycache__/
 *.pyc
 
 **tools/**
+# Release packages built by flash/pack_release.py
+dist/

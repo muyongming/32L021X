@@ -35,8 +35,16 @@ int fs2105se_preset_reload(void);
  * when it differs from the active one. */
 int fs2105se_preset_select(const fs_preset_set_t *set);
 
+/* Drop only the "what the chip holds" shadow.  Called from fs2105se_pdn(0)
+ * itself, so pulling SDZ low can never leave a stale table behind: SDZ low
+ * clears the control registers AND the DSP coefficient RAM, therefore the
+ * next load must be a full download, never a difference patch. */
+void fs2105se_preset_invalidate(void);
+
 /* Forget what the chip is believed to hold (after PDN low / hardware reset).
- * The next load is then a full download instead of an incremental patch. */
+ * The next load is then a full download instead of an incremental patch.
+ * Also clears the DAC-mute shadow and any armed unmute, which a reset does
+ * invalidate as well. */
 void fs2105se_preset_forget(void);
 
 /* EQ command path: map amp_eq_t -> tuning set, then load it.  If the chip
@@ -52,7 +60,19 @@ int fs2105se_preset_apply_eq(amp_eq_t eq);
 int fs2105se_volume_capture(void);
 int fs2105se_volume_fade_out(void);
 int fs2105se_volume_fade_in(void);
+
+/* Write the first fade-in step while the chip is still silent, so entering
+ * PLAY does not jump straight to the preset's 0 dB.  No-op unless armed. */
+int fs2105se_volume_fade_seed(void);
 uint8_t fs2105se_volume_fading(void);
+
+/* Re-arm the fade WITHOUT reading the chip, using the fs_vol_saved[] value
+ * captured earlier.  Needed after a reset path: fs2105se_preset_forget()
+ * (run from fs2105se_pdn(0) and from the I2C soft-reset step) drops the armed
+ * flag, yet the caller still wants the host level restored.  Order matters:
+ * call it BEFORE the register/RAM download so fs_vol_reg_guarded() keeps the
+ * preset's 0xFF80 out of 0x39/0x3A/0x3B. */
+void fs2105se_volume_arm(void);
 
 /* DACCTRL (30h) digital mute.  Mutes the DAC (LMUTE/RMUTE/WMUTE) while the
  * class-D stage stays in PLAY, and keeps the chip's own LFADE/RFADE/WFADE
