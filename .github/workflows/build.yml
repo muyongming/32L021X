@@ -49,13 +49,13 @@ jobs:
           cp build/firmware.elf build/firmware.bin build/firmware.hex package/
           cp -r flash package/flash
           cp flash/README.md package/FLASH.md
-          (cd package && zip -qr ../firmware-x${{ matrix.density }}-flash.zip .)
+          (cd package && zip -qr ../firmware-${{ matrix.density }}-flash.zip .)
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: firmware-x${{ matrix.density }}
-          path: firmware-x${{ matrix.density }}-flash.zip
+          name: firmware-${{ matrix.density }}
+          path: firmware-${{ matrix.density }}-flash.zip
           if-no-files-found: error
           retention-days: 30
 
