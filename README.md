@@ -28,11 +28,51 @@ build/   编译产物（elf / bin / hex，已被 .gitignore 忽略）
 
 ## 编译
 
+Windows / Linux / macOS 用同一套命令（`Makefile` 的 recipe 是 POSIX sh 语法，
+Windows 下由 Git Bash 或 MSYS2 提供 sh；`build.sh` 本身就是 bash 脚本）：
+
 ```bash
 make                      # 需要 GNU make
 # 或者（本机未装 make 时）
 bash build.sh             # 默认 AT32L021x8 / 64 KB Flash
 bash build.sh x6          # 32 KB Flash
+
+USE_RTTHREAD=0 bash build.sh    # 只编裸机镜像（不带 RT-Thread）
+make USE_RTTHREAD=0             # 同上，走 Makefile
+```
+
+工具链只要求 `arm-none-eabi-gcc` 在 `PATH` 里；也可以用 `CROSS_COMPILE` 指过去：
+
+```bash
+CROSS_COMPILE=/opt/gcc-arm-none-eabi/bin/arm-none-eabi- bash build.sh
+make TOOLCHAIN=/opt/gcc-arm-none-eabi/bin/arm-none-eabi-
+```
+
+找不到工具链时 `build.sh` 会打印对应平台的安装命令后退出，不会只丢一条
+`command not found`。
+
+### 各平台差异（只有这几处）
+
+| 项目 | Windows | Linux / macOS |
+| --- | --- | --- |
+| shell | Git Bash / MSYS2（`make` 需要 POSIX sh） | 自带 |
+| Python | `python`（`PYTHON` 默认值） | `python3`（`PYTHON` 默认值） |
+| OpenOCD | 内置 `tools/artery-openocd/bin-windows_amd64/` | PATH 或 `OPENOCD=/opt/openocd/bin/openocd` |
+| 串口名 | `COM6` | `/dev/ttyUSB0` / `/dev/ttyACM0` |
+| 换行符 | `.bat` 为 CRLF，其余 LF | 全部 LF |
+
+`PYTHON` 按平台自动选，装的位置不标准就覆盖它（`make run PYTHON=/usr/bin/python3.11`）。
+串口两个平台都直接传给 `--port`；Linux 上不写 `--port` 也会自动探测
+`/dev/ttyUSB*` / `/dev/ttyACM*`。
+
+换行符由 `.gitattributes` 固定：`*.sh` / `*.py` / `Makefile` / `*.yml` 强制 LF，
+`*.bat` 强制 CRLF，其余（含厂商 CMSIS 头）原样保存。
+
+### 自检
+
+```bash
+make check        # = 编译 + 协议主机测试（与 CI 门禁一致）
+make hosttest     # 只跑 tests/protocol_host_test.c，用主机 gcc/clang
 ```
 
 也可以直接用 Makefile 的参数切换型号：
@@ -41,8 +81,10 @@ bash build.sh x6          # 32 KB Flash
 make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 ```
 
-本机已验证：`arm-none-eabi-gcc 4.9.3`，输出约 `text 12380 B / data 132 B / bss 1628 B`，
-`build/firmware.bin` 约 32 KB（含 4 套音效系数表与 DEVID 读取）。
+本机已验证（`arm-none-eabi-gcc 4.9.3`、RT-Thread Nano 默认开启）：
+`make` 输出 `text 42648 B / data 280 B / bss 6696 B`，`bash build.sh x8`
+输出 `text 42656 B`（两条路径的对象链接顺序不同，差 8 字节对齐），零警告。
+**x6（32 KB）放不下**，上板请用 `x8`。
 
 ## GitHub Actions 自动编译
 
