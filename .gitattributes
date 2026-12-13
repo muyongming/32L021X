@@ -1,0 +1,12 @@
+# Line endings are not cosmetic here: these files are executed on Linux CI.
+# A CRLF build.sh makes bash die on the very first line (`set: -e\r: invalid
+# option`) and the job fails in under a second, which is what happened to
+# 76c809b -> 2d50c87.  Windows checkouts are handled by git (eol=lf still
+# writes LF in the working tree, and bash/python on Windows read LF fine).
+*.sh    text eol=lf
+*.py    text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+
+# Batch files are consumed by cmd.exe, which expects CRLF.
+*.bat   text eol=crlf
