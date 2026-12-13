@@ -34,6 +34,7 @@ Examples:
     python flash/pack_release.py --both             # both firmwares in one zip
     python flash/pack_release.py --name fw_v1.2     # custom package name
     python flash/pack_release.py --no-elf --keep    # smaller, keep the folder
+    python flash/pack_release.py --no-tools         # no bundled OpenOCD (CI)
 """
 
 import argparse
@@ -319,7 +320,7 @@ README_TXT = """AT32L021 固件升级包
   · ST-Link（ST-Link/V2、V2-1、V3 都行）或 DAP-Link / CMSIS-DAP
   · 目标板单独供电（3.3 V）
 
-  本包自带 OpenOCD，接收方不需要安装 Python、串口助手或 AT32 IDE。
+  %(tools_note)s
 
 ------------------------------------------------------------
 二、接线
@@ -391,6 +392,9 @@ def parse_args():
     p.add_argument("--no-zip", action="store_true", help="keep the folder, skip the zip")
     p.add_argument("--keep", action="store_true", help="keep the unpacked folder")
     p.add_argument("--no-elf", action="store_true", help="leave firmware.elf out")
+    p.add_argument("--no-tools", action="store_true",
+                   help="leave the bundled Windows OpenOCD out of the package "
+                        "(CI runners have no tools/artery-openocd and may not download)")
     p.add_argument("--no-build-check", action="store_true",
                    help="allow packaging when no build stamp is found")
     return p.parse_args()
@@ -486,6 +490,41 @@ def copy_tools(pkg):
     shutil.copy2(UNIFIED_CFG, os.path.join(pkg, "at32l021.cfg"))
 
 
+# Shipped instead of tools/openocd.exe by --no-tools.  Flash.bat already detects
+# the missing exe and stops with a readable message, this is the explanation of
+# why it is missing and how to finish the package.
+TOOLS_NOTE = """本包未附带 OpenOCD
+==================
+这是由 CI 生成的产物：编译机上没有 Windows 版 openocd.exe（内置工具链不进
+git，CI 也不联网下载）。固件本身是可用的，只差烧录工具。
+
+两种用法：
+
+1. 用仓库里的烧录脚本（推荐）
+   flash\\flash.bat stlink      或      flash\\flash_stlink.bat
+   flash\\flash.bat daplink
+
+2. 把 openocd.exe 放进本目录后，即可双击 Flash.bat 一键烧录
+   · 在开发机上运行 `python flash/get_openocd.py` 会自动下载 Artery 版
+   · 或从 AT32 IDE 目录里拷 OpenOCD\\bin\\openocd.exe
+   需要同时补齐 tools\\scripts\\（interface/*.cfg 等），只是拷 exe 不够。
+   最省事的做法还是在开发机上直接跑 flash/pack_release.py 出完整包。
+"""
+
+
+def write_tools_note(pkg):
+    d = os.path.join(pkg, "tools")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "README.txt"), "w", encoding="utf-8", newline="") as f:
+        f.write(TOOLS_NOTE.replace("\r\n", "\n").replace("\n", "\r\n"))
+
+
+def copy_config_only(pkg):
+    """--no-tools: keep the target cfg (Flash.bat needs it), skip OpenOCD exe."""
+    write_tools_note(pkg)
+    shutil.copy2(UNIFIED_CFG, os.path.join(pkg, "at32l021.cfg"))
+
+
 def write_messages(pkg):
     msg_dir = os.path.join(pkg, "msg")
     os.makedirs(msg_dir, exist_ok=True)
@@ -524,14 +563,15 @@ def add_firmware(root, dest, want_elf):
     }
 
 
-def write_manifest(pkg, name, created, entries, ocv):
+def write_manifest(pkg, name, created, entries, ocv, bundled=True):
     lines = [
         "AT32L021 firmware release package",
         "package   : %s" % name,
         "created   : %s" % created,
         "generator : flash/pack_release.py",
         "",
-        "openocd   : %s (bundled, standalone exe)" % ocv,
+        "openocd   : %s" % ("%s (bundled, standalone exe)" % ocv if bundled else
+                            "NOT bundled (--no-tools) - see tools/README.txt"),
         "config    : at32l021.cfg (single unified target cfg)",
         "flashing  : Flash.bat  (auto ST-Link / CMSIS-DAP, verify on)",
         "",
@@ -613,7 +653,11 @@ def main():
     os.makedirs(pkg)
     print("\n[pack] assembling %s ..." % pkg)
 
-    copy_tools(pkg)
+    if args.no_tools:
+        print("\n[tools] skipped (--no-tools): no openocd.exe in the package")
+        copy_config_only(pkg)
+    else:
+        copy_tools(pkg)
     write_messages(pkg)
     single = len(projects) == 1
     entries = []
@@ -630,10 +674,16 @@ def main():
         print("    %-9s %-28s %7d B  %s" % (label, info["path"], info["size"], info["stamp"]))
 
     write_flash_bat(pkg)
+    tools_note = ("  · 本包未附带 OpenOCD（CI 产物）：见 tools\\README.txt，\n"
+                  "    用仓库里的 flash\\flash.bat 烧录，或把 openocd.exe 补进 tools\\"
+                  if args.no_tools else
+                  "  · 本包自带 OpenOCD，接收方不需要安装 Python、串口助手或 AT32 IDE。")
     with open(os.path.join(pkg, "README.txt"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write(README_TXT % {"name": name, "created": created,
-                              "firmware_list": ", ".join(e[1]["path"] for e in entries)})
-    write_manifest(pkg, name, created, entries, oc_version())
+                              "firmware_list": ", ".join(e[1]["path"] for e in entries),
+                              "tools_note": tools_note})
+    write_manifest(pkg, name, created, entries, oc_version(),
+                   bundled=not args.no_tools)
 
     files = [os.path.join(dp, fn) for dp, _, fns in os.walk(pkg) for fn in fns]
     print("\n[zip] %d files, %.1f MB unpacked"
