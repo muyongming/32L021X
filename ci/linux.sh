@@ -16,7 +16,7 @@
 #   hosttest           build + run the EA038 protocol test with the host compiler
 #   build   [density]  build.sh, then make, and print the firmware size
 #   package [density]  build, then collect artifacts/<density>, a flash zip and
-                     the ready-to-flash release package from pack_release.py
+#                      the ready-to-flash release package from pack_release.py
 #   all     [density]  check + hosttest + package
 set -euo pipefail
 
@@ -81,9 +81,16 @@ cmd_check() {
     local tmp="$WORK"
 
     echo "== 1/7 LF line endings =="
-    # awk rather than grep $'\r': on Git Bash / MSYS a bare CR in argv is eaten
-    # as a line terminator, the pattern goes empty and every file "matches".
-    bad="$(awk 'sub(/\r$/,""){print FILENAME}' "${LF_CHECK_FILES[@]}" 2>/dev/null | sort -u)"
+    # Count CR bytes instead of pattern matching: `grep $'\r'` loses the CR in
+    # argv on MSYS, and gawk on Windows reads in text mode and strips CR before
+    # any /$/ pattern sees it - both silently pass a CRLF file.
+    bad=""
+    for f in "${LF_CHECK_FILES[@]}"; do
+        [ -e "$f" ] || continue
+        if [ "$(wc -c <"$f")" -ne "$(tr -d '\r' <"$f" | wc -c)" ]; then
+            bad="$bad $f"
+        fi
+    done
     if [ -n "$bad" ]; then
         echo "error: CRLF found in files executed on Linux:" >&2
         printf '  %s\n' $bad >&2

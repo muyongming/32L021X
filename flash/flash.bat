@@ -7,10 +7,13 @@ rem silent).  Usage: flash.bat daplink|stlink [--erase] [--image FILE]
 setlocal EnableExtensions DisableDelayedExpansion
 
 rem ---- colour ---------------------------------------------------------------
-rem FLASH_COLOR=auto|always|never, plus --color / --no-color and the standard
-rem NO_COLOR.  auto only emits escape sequences when the console is known to
-rem render them (Windows Terminal, ConEmu, ANSICON, mintty/VS Code); plain
-rem cmd.exe would print them as garbage, so it stays monochrome unless forced.
+rem Colours come from cmd's own `color` command, not ANSI escapes: success
+rem repaints the console green (0A = black background / light green), failure
+rem red (0C), and every run starts from the default scheme (07).  `color`
+rem always works in a Windows console, so auto is on unless NO_COLOR / a dumb
+rem terminal is set; --no-color (or FLASH_COLOR=never) keeps the window as is.
+rem Because `color` repaints the whole buffer, only the verdict is coloured -
+rem progress lines keep the default foreground.
 set "COLOR_MODE=%FLASH_COLOR%"
 if not defined COLOR_MODE set "COLOR_MODE=auto"
 for %%A in (%*) do (
@@ -18,30 +21,16 @@ for %%A in (%*) do (
     if /i "%%~A"=="--no-color" set "COLOR_MODE=never"
 )
 set "C_ON=0"
+if /i "%COLOR_MODE%"=="auto" set "C_ON=1"
 if /i "%COLOR_MODE%"=="always" set "C_ON=1"
 if /i "%COLOR_MODE%"=="never" set "C_ON=0"
-if /i not "%COLOR_MODE%"=="auto" goto colors_ready
-if defined NO_COLOR goto colors_ready
-if /i "%TERM%"=="dumb" goto colors_ready
-if defined WT_SESSION set "C_ON=1"
-if defined ANSICON set "C_ON=1"
-if /i "%ConEmuANSI%"=="ON" set "C_ON=1"
-if defined TERM_PROGRAM set "C_ON=1"
-if /i "%TERM:~0,5%"=="xterm" set "C_ON=1"
+if /i "%COLOR_MODE%"=="always" goto colors_ready
+if defined NO_COLOR set "C_ON=0"
+if /i "%TERM%"=="dumb" set "C_ON=0"
 :colors_ready
-set "C_ERR="
-set "C_OK="
-set "C_INFO="
-set "C_HINT="
-set "C_OFF="
-if "%C_ON%"=="0" goto colors_done
-for /f %%a in ('echo prompt $E ^| cmd') do set "ESC=%%a"
-set "C_ERR=%ESC%[91m"
-set "C_OK=%ESC%[92m"
-set "C_INFO=%ESC%[96m"
-set "C_HINT=%ESC%[90m"
-set "C_OFF=%ESC%[0m"
-:colors_done
+set "C_OK=0A"
+set "C_ERR=0C"
+set "C_RST=07"
 
 set "SCRIPT_DIR=%~dp0"
 set "ROOT=%SCRIPT_DIR%.."
@@ -75,17 +64,22 @@ if /i "%~1"=="--erase" (
 )
 if /i "%~1"=="--image" (
     if "%~2"=="" (
-        echo %C_ERR%error:%C_OFF% --image needs a file argument
+        if "%C_ON%"=="1" color %C_ERR%
+        echo error: --image needs a file argument
         goto usage
     )
     set "IMAGE=%~2"
     shift
     goto parse
 )
-echo %C_ERR%error:%C_OFF% unknown argument: %~1
+if "%C_ON%"=="1" color %C_ERR%
+echo error: unknown argument: %~1
 goto usage
 
 :parsed
+rem Start from the default palette so a previous failed run does not tint this
+rem one red; the verdict at the end repaints the console green or red.
+if "%C_ON%"=="1" color %C_RST%
 rem Lookup order: %OPENOCD% -> bundled -> PATH -> AT32IDE -> usual dirs ->
 rem auto-download via flash\get_openocd.py (tools\ is git-ignored, so a fresh
 rem clone has no bundled OpenOCD until that runs once).  Set
@@ -115,16 +109,17 @@ if not defined OC (
 )
 if not defined OC (
     if not "%OPENOCD_NO_DOWNLOAD%"=="1" if not "%OPENOCD_OFFLINE%"=="1" (
-        echo %C_INFO%==^>%C_OFF% OpenOCD not found locally - downloading the Artery build ...
+        echo ==^> OpenOCD not found locally - downloading the Artery build ...
         for /f "delims=" %%i in ('python "%SCRIPT_DIR%get_openocd.py"') do if not defined OC set "OC=%%i"
     )
 )
 if not defined OC (
-    echo %C_ERR%error:%C_OFF% OpenOCD not found.
-    echo %C_HINT%Bundled build should be at: %BUNDLED_OC%
+    if "%C_ON%"=="1" color %C_ERR%
+    echo error: OpenOCD not found.
+    echo Bundled build should be at: %BUNDLED_OC%
     echo Auto-download was skipped ^(OPENOCD_NO_DOWNLOAD^) or failed ^(no network / no Python^).
     echo Install Artery OpenOCD ^(AT32 IDE or ArteryTek/openocd fork^), add it to PATH,
-    echo set OPENOCD=C:\path\to\openocd.exe, or run: python flash\get_openocd.py%C_OFF%
+    echo set OPENOCD=C:\path\to\openocd.exe, or run: python flash\get_openocd.py
     exit /b 2
 )
 
@@ -142,7 +137,8 @@ set "SCRIPTS_ARG="
 if defined SCRIPTS_DIR set SCRIPTS_ARG=-s "%SCRIPTS_DIR%"
 
 if not exist "%UNIFIED_CFG%" (
-    echo %C_ERR%error:%C_OFF% OpenOCD config not found: %UNIFIED_CFG%
+    if "%C_ON%"=="1" color %C_ERR%
+    echo error: OpenOCD config not found: %UNIFIED_CFG%
     exit /b 2
 )
 
@@ -158,8 +154,9 @@ pushd "%ROOT%" || exit /b 2
 
 if "%ERASE%"=="0" (
     if not exist "%IMAGE%" (
-        echo %C_ERR%error:%C_OFF% firmware image not found: %ROOT%\%IMAGE%
-        echo %C_HINT%run build.sh first, or pass --image FILE%C_OFF%
+        if "%C_ON%"=="1" color %C_ERR%
+        echo error: firmware image not found: %ROOT%\%IMAGE%
+        echo run build.sh first, or pass --image FILE
         popd
         exit /b 2
     )
@@ -178,21 +175,23 @@ if "%DRY_RUN%"=="1" (
 )
 
 if "%ERASE%"=="1" (
-    echo %C_INFO%==^>%C_OFF% Erasing flash via %PROFILE% ^(%TRANSPORT^) with %OC%
+    echo ==^> Erasing flash via %PROFILE% [%TRANSPORT%] with %OC%
     "%OC%" %SCRIPTS_ARG% -f %IFACE% -c "transport select %TRANSPORT%" -c "adapter speed %SPEED%" -c "set erase_only 1" -f "%UNIFIED_CFG%"
 ) else (
-    echo %C_INFO%==^>%C_OFF% Flashing %IMAGE% via %PROFILE% ^(%TRANSPORT^) with %OC%
+    echo ==^> Flashing %IMAGE% via %PROFILE% [%TRANSPORT%] with %OC%
     "%OC%" %SCRIPTS_ARG% -f %IFACE% -c "transport select %TRANSPORT%" -c "adapter speed %SPEED%" -c "set image_path %IMG_TCL%" -f "%UNIFIED_CFG%"
 )
 set "RC=%ERRORLEVEL%"
 if "%RC%"=="0" (
+    if "%C_ON%"=="1" color %C_OK%
     if "%ERASE%"=="1" (
-        echo %C_OK%  ok%C_OFF% erase done
+        echo   ok erase done
     ) else (
-        echo %C_OK%  ok%C_OFF% flash done - firmware written and verified
+        echo   ok flash done - firmware written and verified
     )
 ) else (
-    echo %C_ERR%error:%C_OFF% flash FAILED ^(OpenOCD exit code %RC%^)
+    if "%C_ON%"=="1" color %C_ERR%
+    echo error: flash FAILED ^(OpenOCD exit code %RC%^)
 )
 popd
 exit /b %RC%
@@ -203,7 +202,7 @@ echo.
 echo   daplink  DAP-Link / CMSIS-DAP, SWD
 echo   stlink   ST-Link, hla_swd
 echo.
-echo Options: --color ^(force ANSI colours^), --no-color ^(plain output^)
+echo Options: --color ^(green/red verdict via cmd color^), --no-color ^(leave the palette alone^)
 echo Environment: OPENOCD, OPENOCD_NO_DOWNLOAD, OPENOCD_URL, OPENOCD_SPEED (kHz),
 echo              IMAGE, AT32IDE_DIR, DRY_RUN, FLASH_COLOR=auto^|always^|never
 exit /b 1

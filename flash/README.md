@@ -85,29 +85,30 @@ bash flash/flash.sh stlink  --image firmware.bin
 
 ### 终端颜色
 
-结论行带颜色：成功 `ok flash done - firmware written and verified` **绿色**，
-失败 `error: flash FAILED (OpenOCD exit code N)` **红色**，过程行 `==>` 青色，
-提示文字灰色。OpenOCD 自己的输出不动，只给判定行上色。
+用 Windows 自带的 `color` 命令改**整个控制台**的配色，不依赖 ANSI 转义，
+所以普通 `cmd.exe`（双击、`cmd /c`、VS Code 终端）都一样生效：
 
-默认 `auto`：只在真正的终端上色。
+| 结果 | 执行 | 窗口变成 |
+|------|------|----------|
+| 成功 | `color 0A` | 黑底亮绿，并打印 `ok flash done - firmware written and verified` |
+| 失败 | `color 0C` | 黑底亮红，并打印 `error: flash FAILED (OpenOCD exit code N)` |
+
+`color` 只能整屏改色，所以过程行（`==>` 提示、OpenOCD 自己的输出）保持原配色，
+只有最后一行判定明显变色。每次开跑先 `color 07` 复位，上次失败留下的红不会串到
+这一次；成功/失败的颜色留在窗口上，直到你自己 `color 07` 或关窗口。
 
 | 开关 | 效果 |
 |------|------|
-| `--color` | 强制上色（管道、CI 日志里也带） |
-| `--no-color` | 强制不上色 |
-| `FLASH_COLOR=auto` | 默认，终端且 `TERM` 非 `dumb`、未设 `NO_COLOR` 时上色 |
-| `FLASH_COLOR=always` / `never` | 强制开 / 关 |
-| `NO_COLOR=1` | 关闭（遵循 https://no-color.org ） |
+| （默认） | `auto`：开，`color` 在所有 Windows 控制台都可用 |
+| `--color` | 强制开 |
+| `--no-color` | 关：不动你当前的配色（`Flash.bat` 也认这两个开关） |
+| `FLASH_COLOR=auto` / `always` / `never` | 环境变量形式，同上 |
+| `NO_COLOR=1`、`TERM=dumb` | 只影响 `auto`：关 |
 
-Windows 的 `cmd.exe` 默认不解析 ANSI 转义，所以 `auto` 在普通 cmd 窗口里**不上色**，
-免得看到 `←[92m` 这类乱码；在 Windows Terminal、VS Code 终端、ConEmu、ANSICON、
-mintty 下会自动上色。确实想在老 conhost 里上色，先打开 VT 处理：
+输出重定向到文件或 CI 日志时，`color` 只改窗口、不改文本，日志里不会有任何转义字符。
 
-```bat
-reg add HKCU\Console /v VirtualTerminalLevel /t REG_DWORD /d 1 /f
-rem 重开一个窗口，然后：
-set FLASH_COLOR=always
-```
+Git Bash 下的 `flash.sh` 走另一条路：`color` 是 cmd 内建命令，bash 里没有，
+那边仍用 ANSI 转义（`FLASH_COLOR=never`、`NO_COLOR=1` 或非终端时自动关闭）。
 
 > `firmware.bin` / `firmware.hex` 脚本会自动带 `0x08000000` 基地址；`firmware.elf` 按段烧写，三者选其一即可。
 
@@ -248,9 +249,9 @@ AT32L021_FW_.../
     tools/scripts/       只保留 stlink.cfg / cmsis-dap.cfg / swj-dp.tcl / mem_helper.tcl
 ```
 
-包里的 `Flash.bat` 也有同一套颜色开关：成功行绿色、失败行红色，
-可用 `Flash.bat --color` / `--no-color`，或设 `FLASH_COLOR=always`。
-`cmd.exe` 默认不解析 ANSI，普通 cmd 窗口里自动不上色，Windows Terminal 里正常显示。
+包里的 `Flash.bat` 也有同一套颜色开关：成功 `color 0A` 把窗口刷绿，失败
+`color 0C` 刷红，可用 `Flash.bat --color` / `--no-color` 或 `FLASH_COLOR=always|never`。
+`color` 是 cmd 内建命令，双击运行、`cmd /c` 调用都能看到，不依赖 ANSI。
 
 要点：
 

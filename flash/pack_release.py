@@ -101,10 +101,10 @@ FLASH_BAT = r"""@echo off
 chcp 65001 >nul
 setlocal EnableExtensions DisableDelayedExpansion
 rem ---- colour ---------------------------------------------------------------
-rem Green = flashed and verified, red = failed.  Escape sequences only go out
-rem when the console renders them (Windows Terminal, ConEmu, ANSICON, mintty)
-rem or when forced with --color / FLASH_COLOR=always; plain cmd.exe would print
-rem them as ^<ESC^>[92m garbage.  --no-color / NO_COLOR also switch them off.
+rem Green = flashed and verified, red = failed, painted with cmd's own `color`
+rem command (0A / 0C) - no ANSI escapes, so plain cmd.exe and double-click both
+rem show it.  --color / --no-color and FLASH_COLOR=always|never override; auto
+rem is on unless NO_COLOR or a dumb terminal is set.
 set "COLOR_MODE=%FLASH_COLOR%"
 if not defined COLOR_MODE set "COLOR_MODE=auto"
 for %%A in (%*) do (
@@ -112,28 +112,16 @@ for %%A in (%*) do (
     if /i "%%~A"=="--no-color" set "COLOR_MODE=never"
 )
 set "C_ON=0"
+if /i "%COLOR_MODE%"=="auto" set "C_ON=1"
 if /i "%COLOR_MODE%"=="always" set "C_ON=1"
 if /i "%COLOR_MODE%"=="never" set "C_ON=0"
-if /i not "%COLOR_MODE%"=="auto" goto colors_ready
-if defined NO_COLOR goto colors_ready
-if /i "%TERM%"=="dumb" goto colors_ready
-if defined WT_SESSION set "C_ON=1"
-if defined ANSICON set "C_ON=1"
-if /i "%ConEmuANSI%"=="ON" set "C_ON=1"
-if defined TERM_PROGRAM set "C_ON=1"
-if /i "%TERM:~0,5%"=="xterm" set "C_ON=1"
+if /i "%COLOR_MODE%"=="always" goto colors_ready
+if defined NO_COLOR set "C_ON=0"
+if /i "%TERM%"=="dumb" set "C_ON=0"
 :colors_ready
-set "C_ERR="
-set "C_OK="
-set "C_INFO="
-set "C_OFF="
-if "%C_ON%"=="0" goto colors_done
-for /f %%a in ('echo prompt $E ^| cmd') do set "ESC=%%a"
-set "C_ERR=%ESC%[91m"
-set "C_OK=%ESC%[92m"
-set "C_INFO=%ESC%[96m"
-set "C_OFF=%ESC%[0m"
-:colors_done
+set "C_OK=0A"
+set "C_ERR=0C"
+set "C_RST=07"
 set "HERE=%~dp0"
 set "MSG=%HERE%msg\"
 set "OC=%HERE%tools\openocd.exe"
@@ -202,9 +190,8 @@ if defined MISS goto broken_pack
 set "IMG_TCL=%IMG:\=/%"
 for %%A in ("%IMG%") do set "IMGSZ=%%~zA"
 echo.
-set /p "=%C_INFO%" <nul
+if "%C_ON%"=="1" color %C_RST%
 type "%MSG%banner.txt"
-set /p "=%C_OFF%" <nul
 echo   package : %PKG%
 echo   image   : %IMG%
 echo   size    : %IMGSZ% bytes
@@ -238,7 +225,7 @@ set "IF_CFG=interface\stlink.cfg"
 set "TR=hla_swd"
 if /i "%~1"=="daplink" set "IF_CFG=interface\cmsis-dap.cfg"
 if /i "%~1"=="daplink" set "TR=swd"
-echo %C_INFO%[%DATE% %TIME%]%C_OFF% probe=%~1
+echo [%DATE% %TIME%] probe=%~1
 >"%LOG%" echo # %TIME% adapter=%~1 image=%IMG%
 if defined ERASE goto do_erase
 "%OC%" -s "%SCRIPTS%" -f "%SCRIPTS%\%IF_CFG%" -c "transport select %TR%" -c "adapter speed %SPEED%" -c "set image_path {%IMG_TCL%}" -f "%CFG%" >>"%LOG%" 2>&1
@@ -262,10 +249,9 @@ exit /b %RC%
 
 :ok
 echo.
-set /p "=%C_OK%" <nul
+if "%C_ON%"=="1" color %C_OK%
 if defined ERASE type "%MSG%erase_ok.txt"
 if not defined ERASE type "%MSG%ok.txt"
-set /p "=%C_OFF%" <nul
 echo.
 echo   log: %LOG%
 if not defined NOPAUSE pause
@@ -273,9 +259,8 @@ exit /b 0
 
 :failed
 echo.
-set /p "=%C_ERR%" <nul
+if "%C_ON%"=="1" color %C_ERR%
 type "%MSG%fail_head.txt"
-set /p "=%C_OFF%" <nul
 echo   error code: %RC%
 findstr /i /c:"no device found" /c:"open failed" /c:"unable to find" "%LOG%" >nul
 if not errorlevel 1 type "%MSG%fail_probe.txt"
@@ -291,9 +276,8 @@ exit /b 1
 
 :broken_pack
 echo.
-set /p "=%C_ERR%" <nul
+if "%C_ON%"=="1" color %C_ERR%
 type "%MSG%broken.txt"
-set /p "=%C_OFF%" <nul
 echo   missing: %MISS%
 if not defined NOPAUSE pause
 exit /b 2
@@ -342,6 +326,8 @@ MSG_FILES = {
   --daplink         只尝试 CMSIS-DAP
   --erase           只擦除芯片，不写固件
   --image FILE      烧录指定的 .bin / .hex / .elf
+  --color           成功把窗口刷成绿色、失败刷成红色（默认开启）
+  --no-color        不改控制台配色
   --no-pause        结束后不等待按键（脚本调用）
 
 也可以把固件文件直接拖到 Flash.bat 上。
