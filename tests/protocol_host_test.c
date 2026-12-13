@@ -38,6 +38,24 @@ int uart2_receive_char(void)
     return -1;
 }
 
+/* protocol.c reports ring/hardware overruns and feeds the debug mirror, so
+ * these three must exist too -- otherwise the host test fails to link as soon
+ * as the UART driver grows a new diagnostic call. */
+void uart2_mirror_byte(uint8_t byte)
+{
+    (void)byte;
+}
+
+uint16_t uart2_rx_overflow(void)
+{
+    return 0U;
+}
+
+uint16_t uart2_rx_hw_overrun(void)
+{
+    return 0U;
+}
+
 static void on_error(proto_status_t status, uint8_t id)
 {
     (void)id;

@@ -14,12 +14,16 @@ permissions:
 
 jobs:
   build:
-    name: Build x${{ matrix.density }}
+    name: Build ${{ matrix.density }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        density: [x4, x6, x8]
+        # Only C8T7 (64K flash) is a real target: the EQ tables + DSP preset
+        # push .text+.rodata to ~35.7 KB, which overflows x6 (32K) by 3.0 KB
+        # and cannot fit x4 (16K) at all.  Building those here would only
+        # produce a permanently red matrix; see README "容量".
+        density: [x8]
 
     steps:
       - name: Checkout repository
@@ -36,7 +40,7 @@ jobs:
       - name: Show toolchain version
         run: arm-none-eabi-gcc --version | head -n 1
 
-      - name: Build firmware (x${{ matrix.density }})
+      - name: Build firmware (${{ matrix.density }})
         run: bash build.sh ${{ matrix.density }}
 
       - name: Package firmware with flashing scripts

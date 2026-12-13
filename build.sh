@@ -32,11 +32,12 @@ LDFLAGS="-mcpu=cortex-m0plus -mthumb -T${LD_SCRIPT} \
 mkdir -p build
 rm -f build/*.o build/firmware.elf build/firmware.bin build/firmware.hex
 
-for f in system_at32l021 main clock uart i2c protocol commands amp fs2105se fs2105se_preset \
-         fs_preset_set fs_preset_std fs_preset_treble fs_preset_voice syscalls debug_cli; do
-  src="cmsis/$f.c"
-  [ -f "$src" ] || src="src/$f.c"
-  $CC $CFLAGS -c "$src" -o "build/$f.o"
+# Source list is globbed, not hard-coded: a new src/*.c used to be silently
+# left out of this script (CI builds with build.sh while local builds use the
+# Makefile), which showed up as "undefined reference" at link time.
+for src in cmsis/system_at32l021.c src/*.c; do
+  obj="build/$(basename "${src%.c}").o"
+  $CC $CFLAGS -c "$src" -o "$obj"
 done
 
 $CC $AFLAGS cmsis/startup_at32l021.s -o build/startup_at32l021.o
