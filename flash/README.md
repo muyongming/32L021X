@@ -82,6 +82,33 @@ bash flash/flash.sh stlink  --image firmware.bin
 | 只打印命令不烧录 | `set DRY_RUN=1` 后执行 | `DRY_RUN=1 bash flash/flash.sh daplink --image firmware.bin` |
 | 修改 SWD 速率 | `set OPENOCD_SPEED=1000` | `OPENOCD_SPEED=1000 bash flash/flash.sh daplink --image firmware.bin` |
 
+
+### 终端颜色
+
+结论行带颜色：成功 `ok flash done - firmware written and verified` **绿色**，
+失败 `error: flash FAILED (OpenOCD exit code N)` **红色**，过程行 `==>` 青色，
+提示文字灰色。OpenOCD 自己的输出不动，只给判定行上色。
+
+默认 `auto`：只在真正的终端上色。
+
+| 开关 | 效果 |
+|------|------|
+| `--color` | 强制上色（管道、CI 日志里也带） |
+| `--no-color` | 强制不上色 |
+| `FLASH_COLOR=auto` | 默认，终端且 `TERM` 非 `dumb`、未设 `NO_COLOR` 时上色 |
+| `FLASH_COLOR=always` / `never` | 强制开 / 关 |
+| `NO_COLOR=1` | 关闭（遵循 https://no-color.org ） |
+
+Windows 的 `cmd.exe` 默认不解析 ANSI 转义，所以 `auto` 在普通 cmd 窗口里**不上色**，
+免得看到 `←[92m` 这类乱码；在 Windows Terminal、VS Code 终端、ConEmu、ANSICON、
+mintty 下会自动上色。确实想在老 conhost 里上色，先打开 VT 处理：
+
+```bat
+reg add HKCU\Console /v VirtualTerminalLevel /t REG_DWORD /d 1 /f
+rem 重开一个窗口，然后：
+set FLASH_COLOR=always
+```
+
 > `firmware.bin` / `firmware.hex` 脚本会自动带 `0x08000000` 基地址；`firmware.elf` 按段烧写，三者选其一即可。
 
 ## make run：下载 + 交互串口终端（推荐）
@@ -220,6 +247,10 @@ AT32L021_FW_.../
     tools/openocd.exe    内置 Artery OpenOCD（单文件，无需安装）
     tools/scripts/       只保留 stlink.cfg / cmsis-dap.cfg / swj-dp.tcl / mem_helper.tcl
 ```
+
+包里的 `Flash.bat` 也有同一套颜色开关：成功行绿色、失败行红色，
+可用 `Flash.bat --color` / `--no-color`，或设 `FLASH_COLOR=always`。
+`cmd.exe` 默认不解析 ANSI，普通 cmd 窗口里自动不上色，Windows Terminal 里正常显示。
 
 要点：
 
