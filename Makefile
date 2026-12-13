@@ -1,14 +1,40 @@
-# AT32L021 bare-metal Makefile (arm-none-eabi-gcc, no Cube / no vendor HAL source)
+# AT32L021 + RT-Thread Nano Makefile (arm-none-eabi-gcc, no Cube / no vendor HAL source)
+#
+# Works on Linux, macOS and Windows (Git Bash / MSYS2 / MSYS make).  The recipes
+# use POSIX sh syntax, so `make` must find a POSIX shell: that is the default on
+# Linux/macOS, and on Windows it is what Git Bash and MSYS2 ship.  If you must
+# use a native cmd.exe shell, use `bash build.sh` instead.
 #
 # Change DEVICE and LD_SCRIPT together when using a different part:
 #   AT32L021x4 -> 16 KB flash, AT32L021x6 -> 32 KB, AT32L021x8 -> 64 KB
 # Example:
 #   make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 
+# Windows defines OS=Windows_NT in the environment; Linux/macOS do not.
+ifeq ($(OS),Windows_NT)
+  HOST_OS := windows
+else
+  HOST_OS := unix
+endif
+
 TOOLCHAIN ?= arm-none-eabi-
 CC       := $(TOOLCHAIN)gcc
 OBJCOPY  := $(TOOLCHAIN)objcopy
 SIZE     := $(TOOLCHAIN)size
+
+# Python used by the flash/console helpers.  Windows installs answer to
+# `python` (and often have no `python3`), most Linux distributions are the
+# other way round, so pick per platform instead of hard-coding one name.
+# Override with `make run PYTHON=/usr/bin/python3.11` if needed.
+ifeq ($(HOST_OS),windows)
+  PYTHON ?= python
+else
+  PYTHON ?= python3
+endif
+
+# Host compiler for the protocol unit test (`make hosttest`), unrelated to the
+# ARM toolchain above.
+HOSTCC   ?= cc
 
 DEVICE    ?= AT32L021C8T7
 LD_SCRIPT ?= linker/AT32L021x8_FLASH.ld
@@ -22,7 +48,7 @@ PORT      ?=
 PORT_ARG  = $(if $(PORT),--port $(PORT),)
 BAUD      ?= 115200
 IFACE     ?= stlink
-PYTHON    ?= python
+# PYTHON is defaulted per platform at the top of this file.
 # Extra args forwarded to flash/run_console.py (e.g. script-mode self-check)
 RUN_ARGS  ?=
 
@@ -87,7 +113,7 @@ ELF    = $(BUILD_DIR)/$(TARGET).elf
 BIN    = $(BUILD_DIR)/$(TARGET).bin
 HEX    = $(BUILD_DIR)/$(TARGET).hex
 
-.PHONY: all clean size run flash console
+.PHONY: all clean size run flash console hosttest check
 
 all: $(ELF) $(BIN) $(HEX) size
 
@@ -130,6 +156,29 @@ size: $(ELF)
 
 # Header dependencies written by -MMD: editing a .h now rebuilds its users.
 -include $(OBJS:.o=.d)
+
+# ---- Host-side protocol test ----------------------------------------------
+# Same command the Linux CI job runs, so `make hosttest` catches a broken test
+# locally before pushing.  Needs a native compiler (gcc/clang/cc), NOT the ARM
+# cross toolchain.
+HOSTTEST_BIN ?= $(BUILD_DIR)/hosttest$(if $(filter windows,$(HOST_OS)),.exe,)
+HOSTTEST_SRCS = tests/protocol_host_test.c src/protocol.c src/commands.c src/amp.c
+
+hosttest:
+	@mkdir -p $(BUILD_DIR)
+	@set -e; \
+	for hc in "$(HOSTCC)" cc gcc clang; do \
+	  if command -v "$$hc" >/dev/null 2>&1 && "$$hc" --version >/dev/null 2>&1; then \
+	    echo "  host compiler: $$hc"; \
+	    "$$hc" -std=c11 -Wall -Wextra -Isrc $(HOSTTEST_SRCS) -o $(HOSTTEST_BIN); \
+	    ./$(HOSTTEST_BIN); \
+	    exit 0; \
+	  fi; \
+	done; \
+	echo "no usable host C compiler (tried: $(HOSTCC) cc gcc clang)"; exit 1
+
+# `make check` = compile + protocol test, the same two things CI gates on.
+check: all hosttest
 
 clean:
 	rm -rf $(BUILD_DIR)

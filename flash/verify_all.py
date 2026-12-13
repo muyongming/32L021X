@@ -19,11 +19,19 @@
 """
 
 import argparse
+import os
 import re
 import sys
 import time
 
-import serial
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import toolchain
+
+toolchain.require_pyserial()
+import serial  # noqa: E402
 
 RESULTS = []
 

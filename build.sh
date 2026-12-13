@@ -9,6 +9,15 @@ DENSITY="${1:-x8}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
+# Help must work even without a toolchain installed.
+case "$DENSITY" in
+  -h|--help)
+    echo "usage: bash build.sh [x4|x6|x8]   (default x8; only x8/C8T7 fits today)"
+    echo "       USE_RTTHREAD=0 bash build.sh   -> bare-metal image, no RT-Thread"
+    exit 0
+    ;;
+esac
+
 # CROSS_COMPILE is the conventional name (it may carry a full path or a prefix);
 # PREFIX is kept for backwards compatibility.
 PREFIX="${CROSS_COMPILE:-${PREFIX:-arm-none-eabi-}}"
@@ -31,10 +40,6 @@ EOF
 fi
 
 case "$DENSITY" in
-  -h|--help)
-    echo "usage: bash build.sh [x4|x6|x8]   (default x8; only x8/C8T7 fits today)"
-    exit 0
-    ;;
   x4) DEVICE=AT32L021C4T7 ;;
   x6) DEVICE=AT32L021C6T7 ;;
   x8) DEVICE=AT32L021C8T7 ;;
