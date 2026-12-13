@@ -43,7 +43,10 @@ echo error: unknown argument: %~1
 goto usage
 
 :parsed
-rem Prefer bundled OpenOCD; fall back to env / PATH / AT32IDE.
+rem Lookup order: %OPENOCD% -> bundled -> PATH -> AT32IDE -> usual dirs ->
+rem auto-download via flash\get_openocd.py (tools\ is git-ignored, so a fresh
+rem clone has no bundled OpenOCD until that runs once).  Set
+rem OPENOCD_NO_DOWNLOAD=1 (or OPENOCD_OFFLINE=1) to forbid downloading.
 if defined OPENOCD set "OC=%OPENOCD%"
 if not defined OC if exist "%BUNDLED_OC%" set "OC=%BUNDLED_OC%"
 if not defined OC (
@@ -68,10 +71,17 @@ if not defined OC (
     )
 )
 if not defined OC (
+    if not "%OPENOCD_NO_DOWNLOAD%"=="1" if not "%OPENOCD_OFFLINE%"=="1" (
+        echo OpenOCD not found locally - downloading the Artery build ...
+        for /f "delims=" %%i in ('python "%SCRIPT_DIR%get_openocd.py"') do if not defined OC set "OC=%%i"
+    )
+)
+if not defined OC (
     echo error: OpenOCD not found.
     echo Bundled build should be at: %BUNDLED_OC%
+    echo Auto-download was skipped ^(OPENOCD_NO_DOWNLOAD^) or failed ^(no network / no Python^).
     echo Install Artery OpenOCD ^(AT32 IDE or ArteryTek/openocd fork^), add it to PATH,
-    echo or set OPENOCD=C:\path\to\openocd.exe
+    echo set OPENOCD=C:\path\to\openocd.exe, or run: python flash\get_openocd.py
     exit /b 2
 )
 
@@ -133,5 +143,6 @@ echo.
 echo   daplink  DAP-Link / CMSIS-DAP, SWD
 echo   stlink   ST-Link, hla_swd
 echo.
-echo Environment: OPENOCD, OPENOCD_SPEED (kHz), IMAGE, AT32IDE_DIR, DRY_RUN
+echo Environment: OPENOCD, OPENOCD_NO_DOWNLOAD, OPENOCD_URL, OPENOCD_SPEED (kHz),
+echo              IMAGE, AT32IDE_DIR, DRY_RUN
 exit /b 1

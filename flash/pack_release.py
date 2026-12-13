@@ -56,10 +56,12 @@ import toolchain  # noqa: E402  (shared OpenOCD resolver)
 
 TOOLS = toolchain.BUNDLE
 # The package ships the Windows OpenOCD because Flash.bat runs on the target
-# machine, which is a Windows box in this workflow.  Resolved through the shared
-# helper so a custom OPENOCD / a differently named bundle still works; None
-# (not a bogus path) when nothing is found, so the error message is actionable.
-OC_EXE = toolchain.find_openocd(required=False) or os.path.join(TOOLS, "bin-windows_amd64", "openocd.exe")
+# machine, which is a Windows box in this workflow, so bin-windows_amd64 wins
+# when present.  Otherwise fall back to the shared resolver (a custom OPENOCD /
+# a differently named bundle); no download happens at import time, so `--help`
+# and CI stay offline.  copy_tools() fetches the bundle on demand instead.
+OC_WIN = os.path.join(TOOLS, "bin-windows_amd64", "openocd.exe")
+OC_EXE = OC_WIN if os.path.isfile(OC_WIN) else (toolchain.find_openocd(required=False) or OC_WIN)
 OC_SCRIPTS = toolchain.SCRIPTS
 UNIFIED_CFG = toolchain.UNIFIED_CFG
 DIST = os.path.join(REPO, "dist")
@@ -463,12 +465,16 @@ def newest_source(root):
 
 
 def copy_tools(pkg):
+    global OC_EXE
+    if not os.path.isfile(OC_EXE):
+        # 还没下载过内置包：这一次按需拉下来（离线/CI 可用 OPENOCD_NO_DOWNLOAD=1 关掉）
+        OC_EXE = toolchain.ensure_openocd(required=False) or OC_EXE
     if not os.path.isfile(OC_EXE):
         raise SystemExit(
             "找不到要打进包里的 OpenOCD：%s\n"
             "发布包里的 Flash.bat 需要 Windows 版 openocd.exe。\n"
-            "把内置包解压到 tools/artery-openocd/（bin-windows_amd64/ 与 scripts/），\n"
-            "或临时指定 OPENOCD=C:\\path\\to\\openocd.exe 再运行本脚本。" % OC_EXE)
+            "跑一次 `python flash/get_openocd.py` 自动下载，或设置 "
+            "OPENOCD=C:\\path\\to\\openocd.exe 再运行本脚本。" % OC_EXE)
     tools = os.path.join(pkg, "tools")
     os.makedirs(tools, exist_ok=True)
     shutil.copy2(OC_EXE, os.path.join(tools, "openocd.exe"))

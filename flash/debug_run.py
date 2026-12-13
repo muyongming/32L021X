@@ -87,8 +87,8 @@ def resolve(path):
 
 
 def find_openocd():
-    """Bundled -> PATH -> usual install dirs, per the shared resolver."""
-    return toolchain.find_openocd()
+    """$OPENOCD -> bundled -> PATH -> usual dirs -> download (shared)."""
+    return toolchain.ensure_openocd()
 
 
 def pick_port(want):

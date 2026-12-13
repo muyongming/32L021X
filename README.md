@@ -57,7 +57,7 @@ make TOOLCHAIN=/opt/gcc-arm-none-eabi/bin/arm-none-eabi-
 | --- | --- | --- |
 | shell | Git Bash / MSYS2（`make` 需要 POSIX sh） | 自带 |
 | Python | `python`（`PYTHON` 默认值） | `python3`（`PYTHON` 默认值） |
-| OpenOCD | 内置 `tools/artery-openocd/bin-windows_amd64/` | PATH 或 `OPENOCD=/opt/openocd/bin/openocd` |
+| OpenOCD | `OPENOCD` 环境变量，否则自动下载 `bin-windows_amd64/` | `OPENOCD` 环境变量，否则自动下载 `bin-linux_*` / `bin-darwin_*` |
 | 串口名 | `COM6` | `/dev/ttyUSB0` / `/dev/ttyACM0` |
 | 换行符 | `.bat` 为 CRLF，其余 LF | 全部 LF |
 
@@ -379,12 +379,43 @@ gcc -std=c11 -Wall -Wextra -Isrc tests/protocol_host_test.c \
 SWD 接线：PA13=SWDIO、PA14=SWCLK、GND 共地；目标板供电由板子自行提供。
 DAP-Link 走 `interface/cmsis-dap.cfg`（`swd`），ST-Link 走 `interface/stlink.cfg`（`hla_swd`）。
 
-**重要**：AT32L021 的 Flash 驱动 `at32l021xx` 只存在于雅特力 fork 的 OpenOCD 中。
-标准版 OpenOCD 会报 `flash driver 'at32l021xx' not found`。可使用：
+**重要**：AT32L021 的 Flash 驱动只存在于雅特力 fork 的 OpenOCD 中。
+标准版 OpenOCD 会报 `flash driver 'at32l021xx' not found`（本工程默认用
+`at32f4xx` 驱动，同样只在该 fork 里）。脚本查找 OpenOCD 的顺序是：
 
-- 安装 AT32 IDE（自带 OpenOCD，含 AT32L021 支持），或
-- 使用 `ArteryTek/openocd` / `amoxu/openocd(at32-dev)` 编译或下载预编译版，或
-- 设置 `OPENOCD` 指向上述 `openocd.exe`。
+| 顺序 | 来源 | 说明 |
+|---|---|---|
+| 1 | 环境变量 `OPENOCD` | 最高优先级，可以是绝对路径或命令名 |
+| 2 | `tools/artery-openocd/bin-<platform>/` | 仓库内置（已被 `.gitignore` 排除，不会进 git） |
+| 3 | `PATH` 里的 `openocd` / `openocd-at32` | 系统安装 |
+| 4 | 常见安装位置 | AT32 IDE、`/opt`、`/usr/local`、`AT32IDE_DIR` |
+| 5 | **自动下载** | 以上都没有时，拉一次预编译包（约 12.5 MB）解到 `tools/artery-openocd/` |
+
+所以新 clone 下来不需要手工找包：第一次烧录（或 `make openocd`）会自动补齐。
+想用现成的 Artery OpenOCD 就设 `OPENOCD`，脚本绝不会覆盖你的选择。
+
+```bat
+rem Windows
+set OPENOCD=D:\AT32IDE\OpenOCD\bin\openocd.exe
+flash\flash_stlink.bat
+```
+```bash
+# Git Bash / Linux / macOS
+export OPENOCD=/opt/openocd/bin/openocd
+bash flash/flash.sh stlink
+```
+
+下载相关开关：
+
+| 变量 / 命令 | 作用 |
+|---|---|
+| `OPENOCD_NO_DOWNLOAD=1`（或 `OPENOCD_OFFLINE=1`） | 只查找、不下载（CI、离线内网用） |
+| `OPENOCD_URL=<zip 地址>` | 换镜像/内网源，默认取 `codeload.github.com/amoxu/tool-openocd-at32` |
+| `make openocd` | 立刻把 OpenOCD 准备好（有就用，没有就下载） |
+| `python flash/get_openocd.py --check` | 只检查是否就绪，返回码 0/1 |
+| `python flash/get_openocd.py --force` | 忽略缓存重新下载（缓存 zip 在 `tools/cache/`） |
+
+> Linux 上下载的预编译版可能需要 `libusb-1.0-0`（`apt install libusb-1.0-0`）；ST-Link 还需要 udev 规则。Windows/macOS 版本是单文件，无需依赖。
 
 工程只有一份 OpenOCD 配置 `flash/at32l021.cfg`：芯片/DAP/Flash 驱动、烧录校验、从 Flash 向量表可靠启动（加载 MSP/PC 后 resume）都在里面。所有烧录脚本统一 `-f flash/at32l021.cfg`，不再区分"目标配置"和"启动配置"两份文件；`tools/artery-openocd/scripts/` 仅提供标准 `interface/*.cfg`。
 
@@ -409,7 +440,8 @@ bash flash/flash_daplink.sh --erase
 IMAGE=build/firmware.bin bash flash/flash.sh stlink
 ```
 
-可选环境变量：`OPENOCD=/path/to/openocd.exe`、`OPENOCD_SPEED=1800`（kHz）、
+可选环境变量：`OPENOCD=/path/to/openocd.exe`（优先使用，不设则自动定位/下载）、
+`OPENOCD_NO_DOWNLOAD=1`（禁止下载）、`OPENOCD_URL=<镜像>`、`OPENOCD_SPEED=1800`（kHz）、
 `IMAGE=build/firmware.elf`、`AT32IDE_DIR=D:\AT32IDE`、`DRY_RUN=1`（只打印命令不烧录）。
 `.bin`/`.hex` 会自动加 `0x08000000` 基地址；`.elf` 按段自动烧写。烧完会校验并复位运行。
 

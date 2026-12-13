@@ -51,7 +51,7 @@ def flash(args):
     except Exception:
         hold = None
 
-    cmd = [toolchain.find_openocd(), "-s", SCRIPTS,
+    cmd = [toolchain.ensure_openocd(), "-s", SCRIPTS,
            "-f", os.path.join(SCRIPTS, "interface", "stlink.cfg"),
            "-c", "transport select hla_swd",
            "-c", "adapter speed %d" % args.speed,

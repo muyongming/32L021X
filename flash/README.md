@@ -24,8 +24,27 @@ x8/
 
 ## 前置条件
 
-1. **必须使用雅特力 fork 的 OpenOCD**（工程已自带 `tools/artery-openocd/`，脚本会优先使用它；也可用 AT32 IDE 自带或 `ArteryTek/openocd` / `amoxu/openocd` 的 at32-dev 分支）。主线 OpenOCD 不含 `at32l021xx` Flash 驱动，会报 `flash driver 'at32l021xx' not found`。
-2. 若不用工程自带的 OpenOCD，可把 `openocd.exe` 加入 PATH；或设置环境变量 `OPENOCD=C:\path\to\openocd.exe`；或设置 `AT32IDE_DIR=D:\AT32IDE`，脚本会到 `OpenOCD\bin\` 下查找。
+1. **必须使用雅特力 fork 的 OpenOCD**（主线版本不含 AT32 L021 的 Flash 驱动，会报 `flash driver 'at32l021xx' not found`）。脚本按下面顺序取用，第一个可用的胜出：
+
+   | 顺序 | 来源 |
+   |---|---|
+   | 1 | 环境变量 `OPENOCD`（路径或命令名） |
+   | 2 | 工程自带 `tools/artery-openocd/bin-<平台>/openocd[.exe]` |
+   | 3 | `PATH` 里的 `openocd` / `openocd-at32` |
+   | 4 | 常见安装位置（AT32 IDE、`AT32IDE_DIR`、`/opt`、`/usr/local`） |
+   | 5 | **自动下载**（约 12.5 MB，只下一次，解到 `tools/artery-openocd/`） |
+
+   `tools/` 不入 git，所以新 clone 或换机器时第 2 步是空的——第 5 步会补上，不必手工解压。
+   离线/内网用 `OPENOCD_NO_DOWNLOAD=1`（或 `OPENOCD_OFFLINE=1`）关掉下载，用 `OPENOCD_URL=<镜像 zip>` 换源：
+
+   ```bash
+   python flash/get_openocd.py            # 有就用，没有就下载，打印路径
+   python flash/get_openocd.py --check    # 只检查（0=就绪，1=缺失）
+   python flash/get_openocd.py --force    # 忽略 tools/cache 里的 zip 重新下载
+   ```
+
+   Windows 上对应的入口是 `flash\get_openocd.bat`，Makefile 里是 `make openocd`。
+2. 也可以用现成的：把 `openocd.exe` 加入 PATH；或设置环境变量 `OPENOCD=C:\path\to\openocd.exe`；或设置 `AT32IDE_DIR=D:\AT32IDE`，脚本会到 `OpenOCD\bin\` 下查找。
 3. SWD 接线：**PA13 = SWDIO、PA14 = SWCLK、GND 必须共地**。目标板自供电时不要接 3.3 V。
 4. **烧录后启动方式**：这些脚本不再用 `reset exit`——该芯片复位后会停在 ROM bootloader、调试串口无输出。脚本改为从 Flash 向量表（`0x08000000`/`0x08000004`）加载 MSP/PC 再 `resume`，确保用户程序可靠启动。
 
@@ -277,6 +296,10 @@ EQ 切换默认会重载这份官方 preset（因为旧的 FLAT 系数是占位�
 ## 故障排查
 
 - **`flash driver 'at32l021xx' not found`**：换用雅特力 fork 的 OpenOCD。
+- **`OpenOCD not found` / 下载失败**：先 `python flash/get_openocd.py --check` 看是"没装"还是"下载不通"。
+  没装就 `python flash/get_openocd.py` 自动拉取；公司网络拦 GitHub 就设 `OPENOCD_URL=<内网镜像 zip>`，
+  或直接 `set OPENOCD=C:\AT32IDE\OpenOCD\bin\openocd.exe` 跳过下载。
+  Linux 上预编译版还依赖 `libusb-1.0-0`（`apt install libusb-1.0-0`），缺库时 `--version` 会执行失败。
 - **`firmware image not found`**：检查当前目录是否是包根目录，以及 `--image` 的文件名是否正确（默认 `build/firmware.elf` 仅适用于完整工程目录）。
 - **连接失败 / `Error connecting to target`**：检查 SWDIO/SWCLK 是否接反、GND 是否共地、目标板是否供电，可先把 `OPENOCD_SPEED` 降到 1000 kHz。
 - **调试串口一片空白 / 看不到打印**：这是本芯片最常见的现象，根因是复位或断电上电后 PC 停在 ROM bootloader（`0x1ffffxxx`/`0x1fffee10`），没有跳转到用户 Flash——固件其实已经烧好、代码也没问题。解决办法（任选其一）：

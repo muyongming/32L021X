@@ -113,7 +113,7 @@ ELF    = $(BUILD_DIR)/$(TARGET).elf
 BIN    = $(BUILD_DIR)/$(TARGET).bin
 HEX    = $(BUILD_DIR)/$(TARGET).hex
 
-.PHONY: all clean size run flash console hosttest check
+.PHONY: all clean size run flash console hosttest check openocd
 
 all: $(ELF) $(BIN) $(HEX) size
 
@@ -182,6 +182,18 @@ check: all hosttest
 
 clean:
 	rm -rf $(BUILD_DIR)
+
+# ---- OpenOCD -----------------------------------------------------------------
+# `make openocd` prepares the Artery OpenOCD: $OPENOCD if set, else the copy in
+# tools/artery-openocd, else it downloads the prebuilt bundle once.  Every flash
+# target below does the same lookup on its own, so this is just an explicit
+# "get it ready now" entry point (handy before a first flash on a fresh clone).
+#
+#   make openocd                   # 环境变量有就用，没有就下载
+#   make openocd ARGS=--force      # 忽略缓存重新下载
+#   make openocd ARGS=--check      # 只检查，不下载
+openocd:
+	$(PYTHON) flash/get_openocd.py $(ARGS)
 
 # ---- Flash + interactive debug console -------------------------------------
 # run    : build, flash the firmware, then open an interactive USART1 console
