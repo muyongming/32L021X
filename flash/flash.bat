@@ -1,13 +1,18 @@
 @echo off
+rem Flash AT32L021 through DAP-Link (CMSIS-DAP) or ST-Link using the bundled
+rem Artery OpenOCD, then start the app from the flash vector table (a plain
+rem `reset exit` leaves this chip in its ROM bootloader and the console is
+rem silent).  Usage: flash.bat daplink|stlink [--erase] [--image FILE]
+
 setlocal EnableExtensions DisableDelayedExpansion
-rem Flash AT32L021 through DAP-Link (CMSIS-DAP) or ST-Link using Artery OpenOCD.
-rem Usage: flash.bat daplink|stlink [--erase] [--image FILE]
 
 set "SCRIPT_DIR=%~dp0"
 set "ROOT=%SCRIPT_DIR%.."
-set "TARGET_CFG=%SCRIPT_DIR%openocd\at32l021xx.cfg"
+set "BUNDLED_OC=%ROOT%\tools\artery-openocd\bin-windows_amd64\openocd.exe"
+set "BUNDLED_SCRIPTS=%ROOT%\tools\artery-openocd\scripts"
+set "UNIFIED_CFG=%SCRIPT_DIR%at32l021.cfg"
 set "IMAGE=build\firmware.elf"
-set "SPEED=1800"
+set "SPEED=400"
 set "ERASE=0"
 set "PROFILE=%~1"
 set "OC="
@@ -38,7 +43,9 @@ echo error: unknown argument: %~1
 goto usage
 
 :parsed
+rem Prefer bundled OpenOCD; fall back to env / PATH / AT32IDE.
 if defined OPENOCD set "OC=%OPENOCD%"
+if not defined OC if exist "%BUNDLED_OC%" set "OC=%BUNDLED_OC%"
 if not defined OC (
     for /f "delims=" %%i in ('where openocd 2^>nul') do if not defined OC set "OC=%%i"
 )
@@ -62,8 +69,19 @@ if not defined OC (
 )
 if not defined OC (
     echo error: OpenOCD not found.
+    echo Bundled build should be at: %BUNDLED_OC%
     echo Install Artery OpenOCD ^(AT32 IDE or ArteryTek/openocd fork^), add it to PATH,
     echo or set OPENOCD=C:\path\to\openocd.exe
+    exit /b 2
+)
+
+rem Bundled scripts only supply interface/*.cfg; the target definition is in
+rem the single unified cfg below, never scripts/target/.
+set "SCRIPTS_ARG="
+if exist "%BUNDLED_SCRIPTS%\interface\stlink.cfg" set SCRIPTS_ARG=-s "%BUNDLED_SCRIPTS%"
+
+if not exist "%UNIFIED_CFG%" (
+    echo error: OpenOCD config not found: %UNIFIED_CFG%
     exit /b 2
 )
 
@@ -73,11 +91,6 @@ if /i "%PROFILE%"=="stlink" (
 ) else (
     set "IFACE=interface/cmsis-dap.cfg"
     set "TRANSPORT=swd"
-)
-
-if not exist "%TARGET_CFG%" (
-    echo error: target config not found: %TARGET_CFG%
-    exit /b 2
 )
 
 pushd "%ROOT%" || exit /b 2
@@ -91,28 +104,25 @@ if "%ERASE%"=="0" (
     )
 )
 
-set "IMAGE_TCL=%IMAGE:\=/%"
-set "PROG=program %IMAGE_TCL% verify reset exit"
-for %%F in ("%IMAGE%") do (
-    if /i "%%~xF"==".bin" set "PROG=program %IMAGE_TCL% 0x08000000 verify reset exit"
-    if /i "%%~xF"==".hex" set "PROG=program %IMAGE_TCL% 0x08000000 verify reset exit"
-)
-set "ERASE_ARGS="
-set "PROG_ARGS="
-if "%ERASE%"=="1" (
-    set "ERASE_ARGS=-c erase -c ""reset exit"""
-) else (
-    set "PROG_ARGS=-c ""%PROG%"""
-)
+set "IMG_TCL=%IMAGE:\=/%"
 
 if "%DRY_RUN%"=="1" (
-    echo DRY RUN: "%OC%" -f %IFACE% -c "transport select %TRANSPORT%" -f "%TARGET_CFG%" -c "adapter speed %SPEED%" %ERASE_ARGS% %PROG_ARGS%
+    if "%ERASE%"=="1" (
+        echo DRY RUN: "%OC%" %SCRIPTS_ARG% -f %IFACE% -c "transport select %TRANSPORT%" -c "adapter speed %SPEED%" -c "set erase_only 1" -f "%UNIFIED_CFG%"
+    ) else (
+        echo DRY RUN: "%OC%" %SCRIPTS_ARG% -f %IFACE% -c "transport select %TRANSPORT%" -c "adapter speed %SPEED%" -c "set image_path %IMG_TCL%" -f "%UNIFIED_CFG%"
+    )
     popd
     exit /b 0
 )
 
-echo Flashing %IMAGE% via %PROFILE% ^(%TRANSPORT^) with %OC%
-"%OC%" -f %IFACE% -c "transport select %TRANSPORT%" -f "%TARGET_CFG%" -c "adapter speed %SPEED%" %ERASE_ARGS% %PROG_ARGS%
+if "%ERASE%"=="1" (
+    echo Erasing flash via %PROFILE% ^(%TRANSPORT^) with %OC%
+    "%OC%" %SCRIPTS_ARG% -f %IFACE% -c "transport select %TRANSPORT%" -c "adapter speed %SPEED%" -c "set erase_only 1" -f "%UNIFIED_CFG%"
+) else (
+    echo Flashing %IMAGE% via %PROFILE% ^(%TRANSPORT^) with %OC%
+    "%OC%" %SCRIPTS_ARG% -f %IFACE% -c "transport select %TRANSPORT%" -c "adapter speed %SPEED%" -c "set image_path %IMG_TCL%" -f "%UNIFIED_CFG%"
+)
 set "RC=%ERRORLEVEL%"
 popd
 exit /b %RC%

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Flash AT32L021 through DAP-Link (CMSIS-DAP) or ST-Link using Artery OpenOCD.
+# Flash AT32L021 through DAP-Link (CMSIS-DAP) or ST-Link using the bundled
+# Artery-enabled OpenOCD, then start the application from the flash vector
+# table.  A plain `reset exit` leaves this chip in its ROM bootloader and the
+# debug console stays silent, so we load MSP/PC from 0x08000000 and resume.
 #
 # Usage:
 #   bash flash/flash.sh daplink
@@ -11,7 +14,7 @@
 #
 # Environment:
 #   OPENOCD        path/name of OpenOCD executable (auto-detected if unset)
-#   OPENOCD_SPEED  SWD clock in kHz (default 1800)
+#   OPENOCD_SPEED  SWD clock in kHz (default 400)
 #   IMAGE          firmware image (default build/firmware.elf)
 #   DRY_RUN        set to 1 to print the command without flashing
 
@@ -19,12 +22,14 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-TARGET_CFG="$SCRIPT_DIR/openocd/at32l021xx.cfg"
+BUNDLED_OC="$ROOT/tools/artery-openocd/bin-windows_amd64/openocd.exe"
+BUNDLED_SCRIPTS="$ROOT/tools/artery-openocd/scripts"
+UNIFIED_CFG="$SCRIPT_DIR/at32l021.cfg"   # the only OpenOCD config
 
 PROFILE=""
 ERASE_ONLY=0
 IMAGE="${IMAGE:-build/firmware.elf}"
-SPEED="${OPENOCD_SPEED:-1800}"
+SPEED="${OPENOCD_SPEED:-400}"
 
 usage() {
     cat <<EOF
@@ -53,6 +58,13 @@ find_openocd() {
         fi
         echo "error: OPENOCD='$OPENOCD' not found" >&2
         exit 2
+    fi
+
+    # Prefer the bundled Artery OpenOCD: it is known to contain the L021 flash
+    # driver and matches the bundled scripts directory below.
+    if [[ -x "$BUNDLED_OC" ]]; then
+        printf '%s\n' "$BUNDLED_OC"
+        return
     fi
 
     if command -v openocd >/dev/null 2>&1; then
@@ -88,8 +100,9 @@ find_openocd() {
 
     cat >&2 <<EOF
 error: OpenOCD not found.
-Install an Artery OpenOCD build (AT32 IDE or ArteryTek/openocd fork) and put
-it in PATH, or set OPENOCD=/path/to/openocd.exe (or AT32IDE_DIR).
+The bundled build should be at: $BUNDLED_OC
+Alternatively install an Artery OpenOCD build (AT32 IDE or ArteryTek/openocd
+fork), put it in PATH, or set OPENOCD=/path/to/openocd.exe (or AT32IDE_DIR).
 Mainline OpenOCD does NOT support AT32L021 flash.
 EOF
     exit 2
@@ -137,9 +150,19 @@ if [[ "$ERASE_ONLY" -eq 0 && ! -f "$IMAGE" ]]; then
     exit 2
 fi
 
-if [[ ! -f "$TARGET_CFG" ]]; then
-    echo "error: OpenOCD target config not found: $TARGET_CFG" >&2
+OC="$(find_openocd)"
+
+# The single unified cfg (chip + flash + vector-table start) lives in flash/.
+if [[ ! -f "$UNIFIED_CFG" ]]; then
+    echo "error: OpenOCD config not found: $UNIFIED_CFG" >&2
     exit 2
+fi
+
+# Bundle scripts only supply the standard interface/*.cfg files; the target
+# definition now comes from UNIFIED_CFG, never from scripts/target/.
+SCRIPTS_ARG=()
+if [[ -d "$BUNDLED_SCRIPTS" ]]; then
+    SCRIPTS_ARG=(-s "$BUNDLED_SCRIPTS")
 fi
 
 if [[ "$PROFILE" == "stlink" ]]; then
@@ -150,27 +173,28 @@ else
     TRANSPORT="swd"
 fi
 
-OC="$(find_openocd)"
-
 args=(
+    "${SCRIPTS_ARG[@]}"
     -f "$IFACE"
     -c "transport select $TRANSPORT"
-    -f "$TARGET_CFG"
     -c "adapter speed $SPEED"
 )
 
+# Everything else (erase / program+verify / vector-table start / shutdown)
+# is handled by the one cfg.  We only pass variables to it.
 if [[ "$ERASE_ONLY" -eq 1 ]]; then
-    args+=(-c "erase" -c "reset exit")
+    args+=(-c "set erase_only 1")
 else
     case "$IMAGE" in
         *.bin|*.hex)
-            args+=(-c "program \"$IMAGE\" 0x08000000 verify reset exit")
+            args+=(-c "set image_path $IMAGE" -c "set image_base 0x08000000")
             ;;
         *)
-            args+=(-c "program \"$IMAGE\" verify reset exit")
+            args+=(-c "set image_path $IMAGE")
             ;;
     esac
 fi
+args+=(-f "$UNIFIED_CFG")
 
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
     printf 'DRY RUN: '

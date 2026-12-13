@@ -59,6 +59,24 @@ typedef enum
     PROTO_ERR_HANDLER     = 4U
 } proto_status_t;
 
+/* Packet-loss evidence for the EA038 link.  err_* count frames the chip
+ * rejected, ovf/ore count bytes the chip never parsed at all:
+ *   ovf = software ring full (main loop was busy elsewhere)
+ *   ore = USART receiver overrun (a byte arrived before the last was read)
+ * Both are zero on a healthy 115200 baud link. */
+typedef struct
+{
+    uint32_t rx_frames;    /* frames that reached the checksum byte      */
+    uint32_t rx_ok;        /* frames dispatched without error            */
+    uint32_t err_sum;      /* checksum mismatch (corrupted / misframed)  */
+    uint32_t err_len;      /* LEN > PROTO_MAX_DATA                       */
+    uint32_t err_cmd;      /* command ID not in the table                */
+    uint32_t err_handler;  /* handler reported a failure                 */
+    uint32_t tx_frames;    /* response frames sent                       */
+    uint32_t ovf;          /* bytes dropped, software ring full          */
+    uint32_t ore;          /* bytes lost, USART receiver overrun         */
+} proto_stats_t;
+
 typedef struct
 {
     uint8_t id;
@@ -99,6 +117,9 @@ void proto_feed(uint8_t byte);         /* feed one byte (polling or ISR safe) */
 proto_status_t proto_send(uint8_t id, const uint8_t *data, uint8_t len);
 proto_status_t proto_last_error(void);
 void proto_set_error_callback(void (*cb)(proto_status_t status, uint8_t id));
+
+/* Link quality counters (frame errors + dropped bytes).  Read-only. */
+const proto_stats_t *proto_stats_get(void);
 
 /* Transport hook: override this function to move the protocol off USART2. */
 void proto_transport_send(uint8_t byte);

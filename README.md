@@ -4,12 +4,23 @@
 CMSIS 头文件、启动文件和链接脚本来自 Artery 官方 `AT32L021_CMSIS_Driver` / `AT32L021_Firmware_Library`，
 应用代码直接读写寄存器，不链接任何厂商 HAL/SPL 源文件。
 
+## RT-Thread Nano v4.1.1（默认启用）
+
+工程已移植 **RT-Thread Nano v4.1.1**（2025-09-02 发布的最新 Nano 版，官方源码原样放在 `third_party/rtthread-nano/`）。
+采用 `RT_USING_USER_MAIN` 方式：**现有 `main()` 原样变成 RTOS 的主线程**，所有 UART/I2C/协议/功放/CLI 代码无需改动即可在 RTOS 下运行。
+
+- 板级适配：`src/rt_board.c`（SysTick 提供 tick、2KB 静态堆 `SMALL_MEM_AS_HEAP`、`rt_hw_console_output` 经 USART1 输出，未初始化时丢弃字符避免启动卡死）、`src/rtconfig.h`。
+- 启动：Cortex-M0+ 上下文切换用 Nano 官方 `libcpu/arm/cortex-m0/context_gcc.S`（强符号覆盖 startup 里 PendSV/HardFault 的 weak 别名）；`cmsis/startup_at32l021.s` 由 `bl main` 改为 `bl entry`，链接加 `-e entry`。
+- 配置取舍（8KB SRAM）：优先级 8 级、tick 1000Hz、主线程栈 512B、idle 栈 128B、堆 2KB；未启用 FinSH / 设备框架（调试仍用现有 CLI + printf）。当前固件占用：text 29928 / data 264 / bss 5488，栈余量约 5KB。
+- 切回裸机：`USE_RTTHREAD=0 bash build.sh`（或 `make USE_RTTHREAD=0`），并把 `cmsis/startup_at32l021.s` 里的 `bl entry` 改回 `bl main`。
+
 ## 目录
 
 ```
 cmsis/   官方 CMSIS 内核头、AT32L021 寄存器头、启动文件（system_at32l021.c 已裁剪为无 SPL 依赖）
 linker/  官方 Flash 链接脚本 x4/x6/x8
-src/     main.c、clock.c/h、uart.c/h、i2c.c/h、protocol.c/h、commands.c/h、amp.c/h、fs2105se.c/h、board.h、syscalls.c
+src/     main.c、clock.c/h、uart.c/h、i2c.c/h、protocol.c/h、commands.c/h、amp.c/h、fs2105se.c/h、board.h、syscalls.c、rt_board.c、rtconfig.h（RT-Thread 板级适配）
+third_party/rtthread-nano/  RT-Thread Nano v4.1.1 官方源码（src / include / libcpu arm/cortex-m0）
 tests/   protocol_host_test.c（主机侧协议测试）
 .github/ workflows/build.yml（GitHub Actions 自动编译）
 build/   编译产物（elf / bin / hex，已被 .gitignore 忽略）
@@ -31,7 +42,7 @@ make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 ```
 
 本机已验证：`arm-none-eabi-gcc 4.9.3`，输出约 `text 12380 B / data 132 B / bss 1628 B`，
-`build/firmware.bin` 约 12.7 KB（含 5 组 EQ 系数表与 DEVID 读取）。
+`build/firmware.bin` 约 32 KB（含 4 套音效系数表与 DEVID 读取）。
 
 ## GitHub Actions 自动编译
 
@@ -86,11 +97,15 @@ make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
 
 | Profile | SCLK | AHB | APB1 | APB2 | 备注 |
 |---------|------|-----|------|------|------|
-| `CLOCK_PROFILE_HICK8`（默认） | HICK 8 MHz | 8 MHz | 8 MHz | 8 MHz | 复位后安全配置，无需外部晶振 |
-| `CLOCK_PROFILE_HICK48` | HICK×6 = 48 MHz | 48 MHz | 6 MHz | 48 MHz | 自动设置 LDO 1.2 V + Flash 1WS |
-| `CLOCK_PROFILE_PLL_HICK48` | PLL(HICK/2×12) = 48 MHz | 48 MHz | 6 MHz | 48 MHz | 无需外部晶振 |
+| `CLOCK_PROFILE_HICK8` | HICK 8 MHz | 8 MHz | 8 MHz | 8 MHz | 复位后安全配置，无需外部晶振；I2C 最高 800 kHz |
+| `CLOCK_PROFILE_HICK48` | HICK×6 = 48 MHz | 48 MHz | 48 MHz | 48 MHz | 自动设置 LDO 1.2 V + Flash 1WS |
+| `CLOCK_PROFILE_PLL_HICK48`（默认） | PLL(HICK/2×12) = 48 MHz | 48 MHz | 48 MHz | 48 MHz | 无需外部晶振，I2C 可达 1 MHz |
 | `CLOCK_PROFILE_HEXT8` | HEXT 8 MHz | 8 MHz | 8 MHz | 8 MHz | 需板载 8 MHz 晶振 |
 | `CLOCK_PROFILE_PLL_HEXT80` | PLL(HEXT×10) = 80 MHz | 80 MHz | 5 MHz | 80 MHz | 需外部晶振，LDO 1.2 V + Flash 2WS |
+
+> **为什么默认是 PLL_HICK48**：I2C2 没有独立时钟源，只能用 PCLK1。SCL 半周期最小 5 个
+> PCLK1 周期，所以 1 MHz SCL 要求 PCLK1 ≥ 10 MHz；8 MHz 下最多 800 kHz。48 MHz 时钟下
+> APB1 不分频，100 kHz～1 MHz 全部可达。
 
 也可单独调用：
 
@@ -106,7 +121,33 @@ make DEVICE=AT32L021K6T7 LD_SCRIPT=linker/AT32L021x6_FLASH.ld
   `system_apb1_clock` / `system_apb2_clock` / `system_adc_clock`
 
 两个串口的波特率分别按实际 USART1/2 时钟计算（`clock_usart1_freq()` / `clock_usart2_freq()`），
-I2C2 的 `CLKCTRL` 按当前 APB1 频率生成，因此切换时钟 Profile 后不需要手改驱动参数。
+I2C2 的 `CLKCTRL` 按当前 APB1 频率和目标 SCL 速率生成，因此切换时钟 Profile 后不需要手改驱动参数。
+
+## I2C 速率配置
+
+FS2105SE 支持 Fast-mode Plus，SCL 最快 **1 MHz**。速率在两处可配：
+
+| 方式 | 用法 |
+| --- | --- |
+| 编译期 | `src/i2c.h` 的 `I2C2_SPEED_HZ`（默认 `400000`），或 `-DI2C2_SPEED_HZ=1000000` |
+| 运行期 | 调试口 `i2cspeed 400k` / `i2cspeed 1M` / `i2cspeed 1000000` / `i2cspeed 0x61A80`；不带参数则打印当前值 |
+
+`i2cspeed` 输出实际生效值，请求超出 PCLK1 能力时会被夹取：
+
+```
+[CLI] i2c2 400kHz CLKCTRL=00383838     # 48 MHz PCLK1: SCLx=56
+[CLI] i2c2 1000kHz CLKCTRL=00301414    # 48 MHz PCLK1: SCLx=20
+[CLI] i2c2 100kHz CLKCTRL=0030ECEC      # 48 MHz PCLK1: SCLx=236
+```
+
+- 公式：`SCLx = round(PCLK1 / (2 x f_scl)) - (SCLD + 1)`，`SCLD` 固定 3；
+- 范围夹取到 `I2C2_SPEED_MIN_HZ`(100 kHz) ～ `I2C2_SPEED_MAX_HZ`(1 MHz)，并受 SCLL/SCLH 8 位上限约束；
+- 切换时会短暂关闭 I2C2 再写 `CLKCTRL`，只能在两次传输之间调用（CLI 命令天然满足）；
+- 每次寄存器写之间的总线间隔（`i2c2_bus_settle()` ≈ 1 ms）按 HCLK 自动缩放，与 SCL 速率无关，
+  这是 FS2105SE 消化控制字所需，不要因为提速就删掉。
+
+实测（48 MHz PCLK1，ST-Link + COM6）：100 kHz / 400 kHz / 1 MHz 下 `DEVID=0x2019`、
+1269 次系数写入 `err=0`、`[VERIFY] result: PASS`。
 
 ## EA038 串口协议（USART2）
 
@@ -132,7 +173,7 @@ MCU -> HOST : FF 55 |  STATUS_ID | LEN | DATA[LEN] | CHECK_SUM
 | 0x07 | EQ Gentle | `AA 55 07 01 00 08` | `FF 55 07 01 00 08` |
 | 0x10 | Sleep | `AA 55 10 01 00 11` | `FF 55 10 01 00 11` |
 | 0x13 | 初始化功放 | `AA 55 13 01 00 14` | `FF 55 13 01 00 14` |
-| 0x20 | BYPASS 测试 | `AA 55 20 01 00 21` | `FF 55 20 01 00 21` |
+| 0x20 | BYPASS 默认音效 | `AA 55 20 01 00 21` | `FF 55 20 01 00 21` |
 
 响应 ID 与命令 ID 一致；数据域固定 1 字节 `0x00`。未知命令、校验错、长度错不会应答，可通过
 `proto_set_error_callback()` 注册错误回调做诊断。
@@ -164,12 +205,67 @@ MCU -> HOST : FF 55 |  STATUS_ID | LEN | DATA[LEN] | CHECK_SUM
   I2C 软复位 → 加载 EQ 系数 → `SYSCTRL=0x0300`（Play）。休眠流程：`SYSCTRL=0x0000` →
   延时 30 ms → PDN 拉低；下一次 Unmute/Init 会自动重新初始化。
 - **EA038 命令映射**：Mute=`SYSCTRL=0x0200`，Unmute=`0x0300`，Init=完整初始化，
-  Sleep=Power Down + PDN 低。BYPASS 在 FS2105SE 上没有模拟直通路径，这里实现为数字旁路
-  （GDSPEN=0，关闭 DSP/EQ），不是真正的模拟 BYPASS。
-- **EQ 系数（重要）**：数据手册没有给出 5 种 EQ 模式的预设系数。代码提供 5 组弱符号系数表，
-  默认是 15 段平坦（单位 biquad）系数；要得到实际低音/高音/人声/柔和曲线，请用傅里叶的
-  EQ 生成工具导出系数，在板级文件里重定义 `fs2105se_eq_bass[]` 等数组即可，驱动代码不用改。
-  当前假设格式为 Q31、每段 5 个系数 `b0,b1,b2,a1,a2`。
+  Sleep=Power Down + PDN 低。BYPASS 已改为「默认音效」：加载 `fs_preset_bypass` 那份默认 EQ
+  参数表并进入 PLAY（这颗芯片没有模拟直通通路；早先「GDSPEN=0 关 DSP」的数字旁路已废弃——
+  那样切 EQ 后听感不会变，容易被误判成没生效）。
+- **EQ / 音效（重要）**：产品用四种音效，各占一份 FS-Techno 导出表，互不影响：
+
+  | 主机命令 | 音效 | 参数文件 | 描述符 |
+  | --- | --- | --- | --- |
+  | `0x03` EQ Standard | STD | `src/fs21xx_params_std.h` | `src/fs_preset_std.c` |
+  | `0x05` EQ Treble | TREBLE | `src/fs21xx_params_treble.h` | `src/fs_preset_treble.c` |
+  | `0x06` EQ Voice | VOICE | `src/fs21xx_params_voice.h` | `src/fs_preset_voice.c` |
+  | `0x20` BYPASS | BYPASS | `src/fs21xx_params_bypass.h` | `src/fs_preset_bypass.c` |
+
+  `0x04` Bass / `0x07` Gentle 协议里有定义但产品不用，按 STD 处理。
+  `BYPASS` / `amp eq bypass` 加载默认（直通）曲线；`unmute` 会从 BYPASS 退回 STD。
+  换音效只需用工具导出 `Preset 0 / Dev 0` 覆盖对应那一个 `.h`，C 代码不用动（导出保持默认
+  符号名 `reg_params_tab_preset0_dev0` / `ram_params_tab_*_preset0_dev0`）。
+  更省事的做法：把导出的 `.h` 丢进 `src/eq_conf/`，双击工程根目录的 `convert_eq.bat`
+  （或 `python convert_eq.py`）——结构校验、符号名归一化、旧表备份、写入两个工程、编译一次完成，
+  用法见 `src/eq_conf/README.txt`。
+  四份表的导出时间（启动行会打印对应音效的时间戳）：STD `2026_12_12_15:30`、
+  TREBLE `2026_12_11_22:25`、VOICE `2026_12_13_11:37`、BYPASS `2026_12_12_15:30`
+  （BYPASS 目前是 STD 的拷贝占位，把默认曲线导出后覆盖即生效）。STD 与 TREBLE 的 EQ 段目前完全相同
+  （只差 `0x0CE/0x123/0x124` 三个元数据字），TREBLE 仍是原始默认曲线，重调后覆盖才会真正不同。
+  切换时若目标表与芯片现有数据完全相同，会跳过整片重载（日志 `[FS] EQ VOICE same as STD, no reload`）；
+  数据不同时只写差异：逐字比较后按连续差异段推送（每段一次 `DACEQA` + 数据口连续写），
+  控制寄存器表三份导出相同则整段跳过，日志形如 `[FS] patch OK: 62 word(s), 34 run(s) L+R, 167 I2C write(s)`。
+  实测（400 kHz，`eq_bench.py`，`err=0`）：STD ↔ TREBLE 48 次写 / 185 ms，
+  TREBLE → VOICE 200 次写 / 345 ms，VOICE → BYPASS 190 次写 / 335 ms，目标表与当前相同 15 ms
+  （原全量 1269 次写 / 约 3.9 s）。
+  耗时大头是两头各一次数字音量渐变（8 步 × 2 ms），寄存器 / CRAM 写本身只有几十毫秒，
+  且切换期间功率级不再上下电（见下一条）。
+  模式延时拆成独立宏：`FS_HIZ_DELAY_MS` / `FS_PD_DELAY_MS` / `FS_PLAY_DELAY_MS`（默认 10/10/10 ms；
+  数据手册 tOFF=10 ms、tON=36 ms，PLAY 取 10 ms 只影响回包时刻，声音仍按 tON 起振）。
+  仅 `FS_DAC_MUTE_ENABLE=0`（回退到 SYSCTRL MUTE + 功率级循环）时才会用到这三个延时。
+  首次上电、I2C 软复位、Sleep 唤醒后仍走全量（解锁 → 26 寄存器 → L/R 616 字 → PLL/I2S → PLAY，约 1269 次写）。
+  相关开关：`FS_PATCH_ENABLE`（0 关闭差异写入）、`I2C2_SETTLE_DIV`（4000 ≈ 3 ms 最保守、24000 ≈ 0.5 ms 实测也通过）、
+  `FS_PATCH_MERGE_WORDS`（合并短间隔差异段，默认 0）。
+  `FS_CRAM_STREAM_FAST` 默认 0：置 1 会跳过数据口间隔，实测 400 kHz 下约 300 字后 NACK/超时并卡住总线（err=63），不可用。
+  基准脚本：`python flash/eq_bench.py --port COM6 --rounds 3`。
+  一键回归（上电即可跑，20 项判定）：`python flash/verify_all.py --port COM6`
+  —— 基线 STD / 差异补丁落地 / BYPASS 进入·同表跳过·unmute 退出 / sleep 唤醒全量重载 /
+  0x20 协议帧回包 / 连发 6 条不等待，收尾核对 `err=0`、`ovf=0`。
+- **切换不切功率级（`DACCTRL` 30h）**：`DACCTRL`（30h，默认 `222Ch`）自带三路数字渐变的开关
+  `LFADE / RFADE / WFADE`（bit5/9/13，默认全开）和三路 DAC 数字静音 `LMUTE / RMUTE / WMUTE`
+  （bit4/8/12，默认关）。换 EQ 的顺序：音量渐变到 -95.8 dB → 置三路 MUTE 静音 DAC
+  （功率级留在 PLAY）→ 校验 ACCKEY 后写寄存器表 / 差量 CRAM → 解除 DAC 静音 → 音量渐入。
+  全程 class-D 功率级不进出 Hi-Z / 掉电，也就没有重新偏置——老版本“切换中间一声 pop”正是
+  Hi-Z → 掉电 → PLAY 那趟（tOFF 10 ms + tON 36 ms）造成的。
+  相关宏：`FS_DAC_MUTE_ENABLE`（置 0 回退到 `SYSCTRL=0200` MUTE + 功率级循环，便于 A/B）、
+  `FS_DAC_MUTE_MS`（默认 4 ms）、`FS_VOL_FADE_ENABLE / FS_VOL_FADE_STEPS / FS_VOL_FADE_MS`
+  （音量渐变，默认 8 步 × 2 ms）。
+  日志：`[FS] DACCTRL 222C -> 333C (fade1 mute1)` … `[FS] DACCTRL 333C -> 222C (fade1 mute0)`。
+- **延迟解除静音**：主机 `UNMUTE` 之后约 31 ms 就下发 EQ 命令（参考遥控实测）。现在 `unmute`
+  不立刻写 `SYSCTRL=0300`：只 capture 主机音量并臂一个 `FS_UNMUTE_HOLD_MS` 倒计时
+  （默认 80 ms，主循环 20 ms 一拍），命令仍立即回 `state=3`；倒计时由主循环 `amp_poll()` 走完后再
+  `PLAY` + 音量渐入。
+  若这 80 ms 内来了 EQ 命令，加载过程直接接管这次解除静音：淡出 → DAC 静音 → 写系数 →
+  **再** `PLAY` → 解除 DAC 静音 → 渐入，也就是“修完 EQ 再出声”。`mute` / `sleep` / `init` / `bypass`
+  会取消未完成的倒计时。日志：`[FS] unmute deferred: 4 x 20 ms` →（有 EQ）`[FS] EQ done -> PLAY (deferred unmute)`，
+  或（无 EQ）`[FS] unmute -> PLAY (deferred)`。
+  `amp_poll()` 必须在主循环里调用（两个工程的 `main.c` 已加），换平台时保持 ~20 ms 节奏即可。
 
 主机侧测试源码在 `tests/protocol_host_test.c`（含校验错、未知命令、噪声重同步、多字节发送等用例）：
 
@@ -198,7 +294,7 @@ gcc -std=c11 -Wall -Wextra -Isrc tests/protocol_host_test.c \
 - 串口换引脚：查 `cmsis/at32l021_gpio.h` 顶部的 IOMUX 表，改 `uart.c` 里的 port/pin/mux。
 - I2C 换引脚：改 `i2c.c` 中 PA0/PA1 的 mux 配置；注意 SCL/SDA 必须开漏 + 外部上拉。
 - PDN 换引脚：改 `fs2105se.h` 的 `FS2105SE_PDN_PORT` / `FS2105SE_PDN_PIN`。
-- EQ 曲线：重定义 `fs2105se_eq_*[]` 弱符号数组，系数格式说明见“FS2105SE 功放后端”一节。
+- EQ 曲线：覆盖 `src/fs21xx_params_std.h` / `_treble.h` / `_voice.h`（用工具导出，各自独立），见“FS2105SE 功放后端”一节。
 - 注意：`uart1_*` 现在就是真实的 USART1（PA9/PA10 调试口），不再映射到 USART2；
   `i2c1_*` 仍映射到 I2C2 驱动。
 
@@ -214,7 +310,7 @@ DAP-Link 走 `interface/cmsis-dap.cfg`（`swd`），ST-Link 走 `interface/stlin
 - 使用 `ArteryTek/openocd` / `amoxu/openocd(at32-dev)` 编译或下载预编译版，或
 - 设置 `OPENOCD` 指向上述 `openocd.exe`。
 
-工程已自带目标配置 `flash/openocd/at32l021xx.cfg`（基于官方配置修正了 Flash 驱动名）。
+工程只有一份 OpenOCD 配置 `flash/at32l021.cfg`：芯片/DAP/Flash 驱动、烧录校验、从 Flash 向量表可靠启动（加载 MSP/PC 后 resume）都在里面。所有烧录脚本统一 `-f flash/at32l021.cfg`，不再区分"目标配置"和"启动配置"两份文件；`tools/artery-openocd/scripts/` 仅提供标准 `interface/*.cfg`。
 
 ### 一键脚本
 
@@ -241,13 +337,18 @@ IMAGE=build/firmware.bin bash flash/flash.sh stlink
 `IMAGE=build/firmware.elf`、`AT32IDE_DIR=D:\AT32IDE`、`DRY_RUN=1`（只打印命令不烧录）。
 `.bin`/`.hex` 会自动加 `0x08000000` 基地址；`.elf` 按段自动烧写。烧完会校验并复位运行。
 
-等价的手动命令示例：
+等价的手动命令示例（统一走那一份 cfg，变量在 `-f` 之前用 `-c` 设置）：
 
 ```bash
-openocd -f interface/cmsis-dap.cfg -c "transport select swd" \
-        -f flash/openocd/at32l021xx.cfg -c "adapter speed 1800" \
-        -c "program build/firmware.elf verify reset exit"
+openocd -s tools/artery-openocd/scripts \
+        -f interface/cmsis-dap.cfg -c "transport select swd" \
+        -c "adapter speed 1800" \
+        -c "set image_path build/firmware.elf" \
+        -f flash/at32l021.cfg
 ```
+
+不想烧录、只把已烧好的程序从向量表拉起来：`-f flash/at32l021.cfg`（不设 `image_path`）。
+`at32l021.cfg` 还接受 `erase_only=1`、`no_start=1`、`no_shutdown=1`、`FLASH_DRIVER=<name>` 等变量。
 
 也可以通过雅特力 AT-Link Utility / ISP 工具烧写 `build/firmware.hex`。
 ST-LINK Utility 通常不认识 AT32，建议统一走上面的 OpenOCD 脚本。

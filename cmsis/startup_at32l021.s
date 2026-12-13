@@ -83,8 +83,17 @@ LoopFillZerobss:
   bl  SystemInit
 /* Call static constructors */
   bl __libc_init_array
-/* Call the application's entry point.*/
+/* Call the application's entry point.
+ * USE_RTTHREAD is supplied as an assembler symbol by the build system
+ * (-Wa,--defsym,USE_RTTHREAD=1), so switching USE_RTTHREAD=0/1 needs no
+ * manual edit here.  With Nano, entry() -> rtthread_startup() starts the
+ * scheduler and main() runs as the RTOS main thread; bare-metal calls main()
+ * directly. */
+.ifdef USE_RTTHREAD
+  bl  entry
+.else
   bl  main
+.endif
   bx  lr
 .size  Reset_Handler, .-Reset_Handler
 

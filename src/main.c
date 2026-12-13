@@ -23,9 +23,15 @@
 #include "i2c.h"
 #include "protocol.h"
 #include "fs2105se.h"
+#include "fs2105se_preset.h"
+#include "debug_cli.h"
 
-/* HICK8 (default), HICK48, PLL_HICK48, HEXT8, PLL_HEXT80 */
-#define CLOCK_PROFILE_SELECT  CLOCK_PROFILE_HICK8
+/* HICK8, HICK48, PLL_HICK48, HEXT8, PLL_HEXT80
+ * I2C2 is clocked from PCLK1 only (no independent I2C clock on this part),
+ * so PCLK1 must be >= 10 MHz to reach 1 MHz SCL.  PLL_HICK48 gives
+ * SCLK = HCLK = APB1 = 48 MHz and therefore the full 100 kHz..1 MHz range;
+ * HICK8 would cap the bus at 800 kHz. */
+#define CLOCK_PROFILE_SELECT  CLOCK_PROFILE_PLL_HICK48
 #define EA038_DEBUG           1
 #define DEMO_I2C_EEPROM       0
 
@@ -67,22 +73,32 @@ int main(void)
     board_gpio_clear(LED_PORT, LED_PIN);
 
     uart1_init(UART1_BAUDRATE);  /* PA9/PA10: debug console for printf */
+
+    /* Build stamp is the very first line on the debug console.  __DATE__ and
+     * __TIME__ are expanded by the compiler, so this always identifies the
+     * exact firmware image running on the board - even if a later init step
+     * (I2C / amp preset) stalls before the normal banner is printed. */
+    printf("\r\nbuild: %s %s\r\n", __DATE__, __TIME__);
+
     uart2_init(UART2_BAUDRATE);  /* PA2/PA3 : EA038 protocol link       */
+
     i2c2_init();
+
     fs2105se_init();   /* PA5 PDN + FS2105SE register setup, installs amp ops */
+
     proto_init();
 
+    cli_init();        /* debug command line on USART1 */
+
 #if EA038_DEBUG
-    printf("\r\n=== EA038 protocol on AT32L021 ===\r\n");
-    printf("SCLK=%u Hz, HCLK=%u Hz, APB1=%u Hz, APB2=%u Hz\r\n",
+    printf("clk SCLK=%u HCLK=%u APB1=%u APB2=%u\r\n",
            (unsigned int)system_sclk_clock, (unsigned int)system_core_clock,
            (unsigned int)system_apb1_clock, (unsigned int)system_apb2_clock);
-    printf("USART1 debug: PA9/PA10 @%u (USART1CLK=%u Hz)\r\n",
-           UART1_BAUDRATE, (unsigned int)clock_usart1_freq());
-    printf("USART2 EA038: PA2/PA3 @%u (USART2CLK=%u Hz)\r\n",
-           UART2_BAUDRATE, (unsigned int)clock_usart2_freq());
-    printf("FS2105SE: I2C2 PA0/PA1 @%u Hz, addr=0x%02X, DEVID=0x%04X, PDN=PA5, state=%d\r\n",
-           (unsigned int)clock_i2c2_freq(), (unsigned int)FS2105SE_ADDR7,
+    printf("uart1 PA9/PA10=%u uart2 PA2/PA3=%u\r\n",
+           UART1_BAUDRATE, UART2_BAUDRATE);
+    printf("i2c2 PA0/PA1=%lukHz addr=%02X devid=%04X pdn=PA5 state=%d\r\n",
+           (unsigned long)(i2c2_get_speed() / 1000U),
+           (unsigned int)FS2105SE_ADDR7,
            (unsigned int)fs2105se_devid, (int)amp_get_state());
 #endif
 
@@ -101,8 +117,10 @@ int main(void)
 
     while (1)
     {
-        /* Feed the EA038 parser from USART2 and dispatch commands. */
+        /* Debug CLI on USART1 + EA038 parser on USART2. */
+        cli_poll();
         proto_poll();
+        amp_poll();   /* deferred unmute: finish once the host is idle */
 
         board_gpio_toggle(LED_PORT, LED_PIN);
         board_delay_ms(20U);

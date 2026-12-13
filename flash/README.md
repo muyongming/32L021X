@@ -1,6 +1,8 @@
 # AT32L021 固件烧录说明
 
-本目录随 CI 流水线的固件产物一起打包，包含使用 DAP-Link（CMSIS-DAP）或 ST-Link 烧录所需的全部脚本和 OpenOCD 目标配置。
+本目录随 CI 流水线的固件产物一起打包，包含使用 DAP-Link（CMSIS-DAP）或 ST-Link 烧录所需的全部脚本和 OpenOCD 配置。
+
+> **关于 cfg：只用一个。** 全工程只有 `flash/at32l021.cfg` 这一份 OpenOCD 配置，芯片/Flash 驱动定义、烧录校验、从向量表可靠启动都收在这里。旧的 `flash/at32l021_run.cfg` 和 `flash/openocd/at32l021xx.cfg` 已删除，不要再找。`tools/artery-openocd/scripts/` 只提供标准 `interface/*.cfg`，不再是目标配置来源。
 
 ## 产物包内容
 
@@ -8,18 +10,24 @@
 x8/
 ├── firmware.elf / firmware.bin / firmware.hex   固件镜像
 ├── FLASH.md                                     本说明
+├── tools/artery-openocd/                        工程自带 OpenOCD（含 L021 Flash 驱动）
+│   └── scripts/interface/*.cfg                  标准接口配置（stlink / cmsis-dap）
 └── flash/
+    ├── at32l021.cfg                             唯一的 OpenOCD 配置（芯片 + 烧录 + 启动）
     ├── flash.sh / flash.bat                     通用烧录脚本
     ├── flash_daplink.sh / .bat                  DAP-Link 快捷入口
     ├── flash_stlink.sh / .bat                   ST-Link 快捷入口
-    └── openocd/at32l021xx.cfg                   AT32L021 Flash 目标配置
+    ├── run_console.py                           make run：烧录 + 交互串口
+    ├── debug_run.py                             一键烧录 + 抓日志自检
+    └── cli_test.py                              CLI 自动测试
 ```
 
 ## 前置条件
 
-1. **必须使用雅特力 fork 的 OpenOCD**（AT32 IDE 自带，或 `ArteryTek/openocd` / `amoxu/openocd` 的 at32-dev 分支）。主线 OpenOCD 不含 `at32l021xx` Flash 驱动，会报 `flash driver 'at32l021xx' not found`。
-2. 把 `openocd.exe` 加入 PATH；或设置环境变量 `OPENOCD=C:\path\to\openocd.exe`；或设置 `AT32IDE_DIR=D:\AT32IDE`，脚本会到 `OpenOCD\bin\` 下查找。
+1. **必须使用雅特力 fork 的 OpenOCD**（工程已自带 `tools/artery-openocd/`，脚本会优先使用它；也可用 AT32 IDE 自带或 `ArteryTek/openocd` / `amoxu/openocd` 的 at32-dev 分支）。主线 OpenOCD 不含 `at32l021xx` Flash 驱动，会报 `flash driver 'at32l021xx' not found`。
+2. 若不用工程自带的 OpenOCD，可把 `openocd.exe` 加入 PATH；或设置环境变量 `OPENOCD=C:\path\to\openocd.exe`；或设置 `AT32IDE_DIR=D:\AT32IDE`，脚本会到 `OpenOCD\bin\` 下查找。
 3. SWD 接线：**PA13 = SWDIO、PA14 = SWCLK、GND 必须共地**。目标板自供电时不要接 3.3 V。
+4. **烧录后启动方式**：这些脚本不再用 `reset exit`——该芯片复位后会停在 ROM bootloader、调试串口无输出。脚本改为从 Flash 向量表（`0x08000000`/`0x08000004`）加载 MSP/PC 再 `resume`，确保用户程序可靠启动。
 
 ## 烧录命令
 
@@ -57,11 +65,188 @@ bash flash/flash.sh stlink  --image firmware.bin
 
 > `firmware.bin` / `firmware.hex` 脚本会自动带 `0x08000000` 基地址；`firmware.elf` 按段烧写，三者选其一即可。
 
+## make run：下载 + 交互串口终端（推荐）
+
+在工程根目录执行，一条命令完成「编译 → 烧录 → 可靠启动 → 打开可交互调试串口」：
+
+```bash
+make run                       # ST-Link 烧录，自动选第一个可用 COM 口，115200
+make run PORT=COM3             # 指定调试串口号（跳过自动检测）
+make run IFACE=daplink         # 用 DAP-Link / CMSIS-DAP 探针
+```
+
+不指定 `PORT` 时，脚本会枚举电脑上的串口并**自动选第一个能打开的**（跳过被串口助手占用的），日志里会打印检测到的端口列表和最终选择结果。若枚举不到会回退扫描 COM1–COM256。
+
+进入后即可直接敲 CLI 命令（`help`、`status`、`mute`、`unmute`、`i2c 68 3`…），板子实时回显应答；按 `Ctrl+C`（或 POSIX 下输入 `:q`）退出。
+
+配套 target：
+
+| 命令 | 作用 |
+|------|------|
+| `make run` | 编译 + 烧录 + 打开交互串口终端 |
+| `make flash` | 只编译 + 烧录 + 启动，不开终端 |
+| `make console` | 只打开串口终端（已烧过、上电后直接连） |
+
+内部实现：`flash/run_console.py` 用修复后的向量表启动方式（避免卡 ROM bootloader），并用 pyserial 逐字节转发键盘输入——行编辑和回显由板载 CLI 处理，效果和标准串口终端一致。脚本也支持批量模式便于自动化：`python flash/run_console.py --port COM6 --cmd status --cmd unmute`。
+
+> 先关闭占用调试串口的串口助手，否则 `make run`/`make console` 会打不开端口。
+
+## 调试串口命令（CLI）
+
+调试串口 USART1（PA9/PA10）现在是一个可扩展命令行：电脑终端（115200 8-N-1）发命令，MCU 解析执行。输入 `help` 查看全部命令。USART1 RX 也改为中断环形缓冲。
+
+常用命令：
+
+| 命令 | 作用 |
+|------|------|
+| `help` | 列出所有命令 |
+| `status` | 打印时钟 / 功放状态 / DEVID / 环形缓冲状态 |
+| `tx AA 55 01 01 00 02` | 把 HEX 字节原样转发到协议串口（PA2 TX） |
+| `rxcmd AA 55 01 01 00 02` | 把字节注入本地 EA038 解析器（等同主机发来的帧） |
+| `send 01 00` | 构造并发送一帧 EA038 应答（ID + 数据） |
+| `mute` / `unmute` / `sleep` / `init` / `bypass` | 功放控制快捷命令。`unmute` 为完整恢复：若在 SLEEP 会重新初始化、若在 BYPASS 会重载 preset 恢复 DSP，最后写 PLAY |
+| `amp eq bass` | EQ 设置（std/bass/treble/voice/gentle） |
+| `i2c 68 03` / `i2cw 68 11 03 00` | 读 / 写 16 位 I2C 寄存器 |
+| `amp eq std` / `amp eq treble` / `amp eq voice` | 本地切三种音效（不发协议帧） |
+| `i2cstat` | I2C 传输/错误计数 |
+| `i2cspeed` / `i2cspeed 400k` / `i2cspeed 1M` | 显示或设置 I2C SCL 速率（100 kHz～1 MHz，受 PCLK1 限制） |
+| `mirror on` / `mirror off` | 开关协议串口 RX 的 HEX 镜像打印 |
+
+扩展方式：在 `src/debug_cli.c` 的 `cli_commands[]` 里加一行，或运行时调用 `cli_register()`（最多 8 个自定义命令）。handler 签名 `int handler(char *args)`。
+
+自动测试（烧录后由脚本发命令并打印应答）：
+
+```bat
+flash\cli_test.bat --port COM6 --script
+flash\cli_test.bat --port COM6 --cmd status --cmd "i2c 68 3"
+```
+
+## 协议串口中断接收与调试镜像
+
+USART2（PA2/PA3，EA038 协议口）已改为**中断接收**：`USART2_IRQn` 收到字节时在 ISR 中写入 64 字节环形缓冲，`proto_poll()` 从缓冲取字节喂解析器，不再轮询 UART 寄存器。
+
+- 收到的字节会**立即在调试串口（PA9/PA10）以 HEX 镜像打印**，按 `AA 55` 帧头分行，例如：
+  ```
+  [EA038 RX]: AA 55 01 01 00 02
+  [EA038 TX] MUTE      len=5 sum=OK : FF 55 01 01 00 03
+  ```
+- 关闭镜像：在 `uart.c` 中把 `u2_rx_mirror` 初始值改为 `0`，或运行时调用 `uart2_rx_mirror_enable(0)`。
+- 相关接口：`uart2_rx_available()`（缓冲内字节数）、`uart2_rx_overflow()`（溢出丢弃计数）。
+- 注意 ISR 中的调试打印是阻塞式写 USART1，EA038 短帧无影响；若改为高速大数据量传输，建议把打印移出 ISR。
+
+## 一键调试（烧录 + 复位 + 抓日志 + 自检）
+
+连上硬件后，运行 `debug_run` 脚本即可自动完成：**烧录固件 → 复位运行 → 从 PA9/PA10 调试串口抓取启动日志 → 检查 I2C2/FS2105SE 初始化并给出 PASS/FAIL 结论**。需要 Python 3 + `pyserial`（`pip install pyserial`）。
+
+```bat
+rem Windows：双击 debug_run.bat 或命令行执行
+flash\debug_run.bat                        rem 自动检测调试串口，烧录+复位+抓日志
+flash\debug_run.bat --port COM6            rem 指定调试串口
+flash\debug_run.bat --interface daplink    rem 使用 DAP-Link（默认 ST-Link）
+flash\debug_run.bat --build                rem 先编译再烧录
+```
+
+```bash
+# Git Bash / Linux
+bash flash/debug_run.sh --port COM6
+```
+
+常用变体：
+
+| 需求 | 参数 |
+|------|------|
+| 不重新烧录，只复位并抓日志 | `--no-flash` |
+| 完全不用调试器，手动按复位后抓日志 | `--capture-only` |
+| 缩短/延长抓取时间（秒） | `--duration 6` |
+| 指定 SWD 速率 | `--speed 1000` |
+| 指定日志保存路径 | `--log-file build/debug.log` |
+
+脚本会把捕获的日志和自检结果保存到 `build/debug_last.log`。自检覆盖：编译时间、启动横幅、时钟报告、双串口信息、I2C2 初始化各阶段、FS2105SE DEVID（默认应为 `0x2019`）。若串口提示"被占用"，先关闭其他串口监视器。
+
+**确认固件是否为最新编译**：上电后调试串口第一行会打印编译时间戳（由编译器 `__DATE__`/`__TIME__` 生成），例如：
+
+```
+=== Firmware build: Dec 12 2026 00:19:48 ===
+```
+
+这行在任何初始化之前输出，即使后续初始化卡住也能看到，用来确认板上跑的就是刚编译的固件。它和功放 preset 自己的导出时间（`2026_12_11_22:25`）是两回事：前者是**固件编译时间**，后者是**调音参数导出时间**。`debug_run.py` 会单独把编译时间打印出来并附上固件文件的修改时间供对照。
+
+## 功放初始化参数（官方工具导出 preset）
+
+FS2105SE 的上电初始化使用 Fs-Techno 官方调音工具导出的参数文件：
+
+- 数据源：`src/fs21xx_params_preset0_dev0.h`（寄存器表 25 项 + 左右声道 DSP RAM 各 308 个 32-bit 字）。
+- 加载器：`src/fs2105se_preset.c` / `.h`，负责把表按正确时序写入芯片。
+- 启动横幅会打印：`FS2105SE preset: official tool export <时间>, 25 regs + 616 RAM words`。
+
+**后续替换调音参数**：用官方工具重新导出头文件后，直接覆盖 `src/fs21xx_params_preset0_dev0.h`，重新编译烧录即可，无需改动加载逻辑。若新文件的表名/长度宏命名变化，只需改 `src/fs2105se_preset.c` 顶部的 `FS_PRESET_*` 别名。
+
+EQ 切换默认会重载这份官方 preset（因为旧的 FLAT 系数是占位假数据，会覆盖真实调音 RAM）。如需恢复旧的占位 FLAT 表机制，在编译时加 `-DFS_USE_OFFICIAL_PRESET=0`。
+
+### I2S 时钟模式（从官方 preset 寄存器反推，供 host 侧对接）
+
+功放是 **I2S 从机**（LRCLK/BCLK/DIN 均为输入脚，见 datasheet Pin 6/7/8），时钟由 host 提供。preset 写入的寄存器值决定了它期望的 I2S 格式，逐位解析如下：
+
+| 寄存器 | preset 值 | 关键位 | 含义 |
+|---|---|---|---|
+| 0x17 I2SCTRL | 0x980B | I2SSR[15:12]=9 | 输入采样率 **48 kHz** |
+|  |  | AUTO[8]=0 | **关闭自动检测**，固定按 48 kHz 解析 |
+|  |  | I2SF[2:0]=3 | **Philips 标准 I2S**（MSB 先发） |
+|  |  | I2SSZM[5]=0 | 非 32-bit 特殊格式 |
+|  |  | I2SDOE[11]=1 | DOUT 输出使能 |
+| 0x18 I2SSET | 0x110A | BCMP[4:3]=01 | I2S 位时钟 **32 bit/帧** |
+|  |  | BCLKP[6]=0 | BCLK **不反相**：上升沿采样 LRCLK/DIN，下降沿发 DOUT |
+|  |  | I2SODS[1]=1 | 输出数据移位使能 |
+| 0x19 TDMCTRL | 0x1406 | TDMEN[15]=0 | **TDM 关闭**（普通 2 声道，非 TDM） |
+| 0x5C TDMC | 0x0303 | RX0/RX1/TX0/TX1 EN=1 | 左右声道收发均使能 |
+| 0x5D TDMCRXS | 0x0010 | RX0S=0, RX1S=1 | 左声道=slot0，右声道=slot1 |
+| 0x5F TDMCSRC | 0x0011 | TX0/TX1SRC=1 | DOUT 源为左右声道 8xfs |
+
+**给 host 的对接口径**：
+- 采样率 **48 kHz**，格式 **标准 I2S（Philips）**，**16 bit 数据**（BCMP=32 bit/帧 ÷ 2 声道）。
+- BCLK = LRCLK × 32 = 48 kHz × 32 = **1.536 MHz**（data bits 16 × 2 ch）；LRCLK 48 kHz。
+- BCLK 极性正常（不反相），LRCLK 低=左声道 / 高=右声道，MSB 在 LRCLK 跳变后第 2 个 BCLK 沿送出。
+- 若 host 想改用 44.1 kHz 或其它采样率，必须同步改 0x17 的 I2SSR 位（或设 AUTO=1 让它自动检测），否则会出现 sample-rate error（ANASTAT bit5 SRDL 会置 1）。
+
+> 注：preset 里 0x17 从手册默认 0x900B 改为 0x980B（开了 DOUT），0x19 从默认 0x1486 改为 0x1406（关了 TDM slot 检查）。
+
+### I2C 读写验证打印
+
+上电初始化时会打印读到的芯片 ID 和写入验证结果：
+
+```
+[FS] DEVID=0x2019 OK
+[FS] preset STD 2026_12_12_15:30: regs=26 ram=308/ch
+[FS] registers done (26) / left CRAM done (308) / right CRAM done (308)
+[FS] I2S 48000Hz/3072000Hz PLL=016C/0090/0003 I2SCTRL=980B
+[I2C2] stats: WR=1269 RD=0 err=0 (ack=0 to=0) last=OK
+[VERIFY] CRAM ref: 2/10 match, 0 read err (info)
+[VERIFY] spot 0CE/123/124: 0/6 match (info)
+[VERIFY] I2C WR=1287 RD=0 err=0
+[VERIFY] result: PASS (0 fail)
+```
+
+`[FS] preset <音效名> <时间戳>` 就是当前生效的调音表版本（`STD`/`TREBLE`/`VOICE` 之一，后面是该份表 `src/fs21xx_params_*.h` 的导出时间），升级或换音效后先看这一行确认参数有没有更新。
+
+- `CHIP ID` 行显示实际从 DEVID(0x03) 寄存器读到的值，datasheet 默认是 `0x2019`（本机实测 `0x2019`，I2C 通信正常）；若为 `0x0000`/`0xFFFF` 通常是 I2C 接线或供电问题。
+- `i2cstat` 命令：随时查看累计的写/读次数、传输字节数和各类错误计数（ACK 失败 / 超时 / 参数错误）；**任何一次传输失败都会立即单独打印错误行**，不会静默。
+- `i2cspeed` 命令：显示/设置 SCL 速率。默认 400 kHz；`i2cspeed 1M` 可在 48 MHz PCLK1 下跑到 1 MHz（FS2105SE 的 Fast-mode Plus 上限）。切换后建议再跑一次 `verify`，确认 `err=0`。若时钟 Profile 是 `HICK8`（PCLK1 8 MHz），最高只能到 800 kHz，命令会打印实际值。
+- `verify` 命令：读回 DEVID + 统计 I2C 传输错误数，输出 PASS/FAIL。判据是 **DEVID 正确 + 写入零错误**（26 个寄存器 + 616 个 CRAM 字全部被芯片 ACK）。
+- **关于 CRAM 读回**：本机实测 `DACEQRL/RH (0x44/0x45)` **恒返回系数第 0 字 `0000h/2019h`**，与 `DACEQA(0x46)` 写入的地址无关（已用 `DACEQA=00CEh`、CAM 突发位、关 DSP、`SYSCTRL=POWER_DOWN` 四种条件验证；`DACEQA` 本身回读是正确的）。因此 CRAM 采样与 `0CE/123/124` 定点比对只作 info，**不计入 PASS/FAIL**，不要用它的 MISMATCH 判断写入失败。
+- `proto` 命令：输出 EA038 链路质量——`rx/ok/tx` 帧数、`sum/len/cmd/hdl` 帧错误计数、`drop ovf/ore` 丢字节计数（`ovf`=软件环形缓冲满，`ore`=USART 接收溢出）。两者为 0 即表示协议串口没有丢包；出错时控制台也会即时打印一行如 `[EA038] SUM ERR id=01 n=1`。
+- 需要逐笔打印每一次寄存器读写时，把 `src/i2c.c` 顶部的 `I2C2_RW_DEBUG` 改为 1 后重新编译（默认关闭，避免加载 preset 时约 1900 次写把串口刷屏）。
+
 ## 故障排查
 
 - **`flash driver 'at32l021xx' not found`**：换用雅特力 fork 的 OpenOCD。
 - **`firmware image not found`**：检查当前目录是否是包根目录，以及 `--image` 的文件名是否正确（默认 `build/firmware.elf` 仅适用于完整工程目录）。
 - **连接失败 / `Error connecting to target`**：检查 SWDIO/SWCLK 是否接反、GND 是否共地、目标板是否供电，可先把 `OPENOCD_SPEED` 降到 1000 kHz。
+- **调试串口一片空白 / 看不到打印**：这是本芯片最常见的现象，根因是复位或断电上电后 PC 停在 ROM bootloader（`0x1ffffxxx`/`0x1fffee10`），没有跳转到用户 Flash——固件其实已经烧好、代码也没问题。解决办法（任选其一）：
+  1. 双击 `flash\debug_run.bat`：烧录 + 从 Flash 向量表加载 MSP/PC 启动 + 抓日志自检，最省事。
+  2. 双击 `flash\flash_at32_openocd.bat`：已修复为烧录后从向量表启动（由唯一的 `flash\at32l021.cfg` 完成），不再用会卡 bootloader 的 `program ... verify reset exit`。
+  3. 已经烧过固件、只是重新上电后没打印：双击 `flash\run_app.bat`，只拉起程序、不擦写 Flash。
+  4. 注意用管理员运行，且串口助手若占用着 COM 口要先关掉。
+- **为什么普通 `reset run` 不行**：AT32L021 在部分板子上 `reset run` 后 PC 会停在 ROM bootloader 而不跳转到用户 Flash。正确做法是从 `0x08000000`（MSP）/ `0x08000004`（复位向量）加载后 resume。所有脚本现在都统一调用 `flash/at32l021.cfg`，由它完成这一步；自行写脚本时 `-f flash/at32l021.cfg` 即可，不要只用 `reset run`。
 - **烧录后不运行**：确认 BOOT0 为 0（从 Flash 启动），并检查复位电路。
 
 工程完整说明见源码仓库的 `README.md`。

@@ -17,7 +17,8 @@ typedef enum
     AMP_EQ_BASS_BOOST,
     AMP_EQ_TREBLE_BOOST,
     AMP_EQ_VOICE,
-    AMP_EQ_GENTLE
+    AMP_EQ_GENTLE,
+    AMP_EQ_BYPASS      /* default (unprocessed) EQ set, EA038 0x20 */
 } amp_eq_t;
 
 typedef enum
@@ -42,6 +43,7 @@ typedef struct
     void (*sleep)(void);
     void (*bypass)(uint8_t on);       /* 1 = BYPASS test mode */
     void (*init)(void);
+    void (*poll)(void);               /* optional: called from the main loop */
 } amp_ops_t;
 
 /* Install a board-specific backend; pass 0 to restore the default one. */
@@ -49,5 +51,11 @@ void amp_ops_install(const amp_ops_t *ops);
 const amp_ops_t *amp_ops_get(void);
 amp_state_t amp_get_state(void);
 void amp_set_state(amp_state_t state);  /* board backends keep global state in sync */
+
+/* Pump the backend from the main loop.  The FS2105SE backend uses it to
+ * finish a deferred unmute (see fs_set_mute) once the host stops sending
+ * commands, so an EQ command that arrives right after UNMUTE is loaded
+ * before the speaker is switched back on. */
+void amp_poll(void);
 
 #endif /* AMP_H */

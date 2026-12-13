@@ -66,7 +66,8 @@ static const amp_ops_t default_ops =
     default_set_eq,
     default_sleep,
     default_bypass,
-    default_init
+    default_init,
+    0                      /* poll */
 };
 
 static const amp_ops_t *active_ops = &default_ops;
@@ -89,4 +90,12 @@ amp_state_t amp_get_state(void)
 void amp_set_state(amp_state_t state)
 {
     current_state = state;
+}
+
+void amp_poll(void)
+{
+    if ((active_ops != 0) && (active_ops->poll != 0))
+    {
+        active_ops->poll();
+    }
 }
