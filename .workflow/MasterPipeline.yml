@@ -23,14 +23,15 @@ stages:
       - step: build@gcc
         name: build_firmware
         displayName: GCC 编译固件
-        gccVersion: 9.4
+        gccVersion: '9.4'          # 官方支持 4.8/5.5/6.5/8.4/9.4/10.3
         commands:
           - |
             # 这里只保证失败即停；pipefail 不是所有 Gitee 镜像的 sh 都支持，
             # 真正的严格模式在 ci/linux.sh 里（bash + set -euo pipefail）。
             set -eu
 
-            # build@gcc 基于 Ubuntu 20.04，补上 ARM 交叉工具链与打包工具。
+            # build@gcc 镜像 = Ubuntu 20.04 + git/wget/zip/unzip/p7zip/jq，
+            # 但**没有** ARM 交叉工具链，必须自己装。
             # 官方镜像一般直接以 root 运行；若哪天换成普通用户，有 sudo 就带上，
             # 免得第一次运行卡在 E: Could not open lock file /var/lib/dpkg/lock。
             SUDO=""
