@@ -51,6 +51,8 @@ IFACE     ?= stlink
 # PYTHON is defaulted per platform at the top of this file.
 # Extra args forwarded to flash/run_console.py (e.g. script-mode self-check)
 RUN_ARGS  ?=
+# Extra args forwarded to flash/pack_release.py by `make release`
+RELEASE_ARGS ?=
 
 # RT-Thread Nano v4.1.1 is enabled by default; pass USE_RTTHREAD=0 to build
 # the original bare-metal image (also revert startup's `bl entry` to `bl main`).
@@ -113,7 +115,7 @@ ELF    = $(BUILD_DIR)/$(TARGET).elf
 BIN    = $(BUILD_DIR)/$(TARGET).bin
 HEX    = $(BUILD_DIR)/$(TARGET).hex
 
-.PHONY: all clean size run flash console hosttest check openocd
+.PHONY: all clean size run flash console hosttest check openocd release
 
 all: $(ELF) $(BIN) $(HEX) size
 
@@ -179,6 +181,19 @@ hosttest:
 
 # `make check` = compile + protocol test, the same two things CI gates on.
 check: all hosttest
+
+# ---- One-click flashable release package -------------------------------------
+# `make release` builds first (via `all`, RT-Thread enabled), then packs
+# dist/AT32L021_FW_<time>.zip: Flash.bat + firmware/ + at32l021.cfg +
+# MANIFEST.txt (+ bundled OpenOCD when available).  `--no-build` keeps
+# pack_release from re-entering make.
+#
+#   make release                                  # build + pack + zip into dist/
+#   make release RELEASE_ARGS="--name fw_v1.2"    # custom package name
+#   make release RELEASE_ARGS="--no-tools"        # skip bundled OpenOCD
+#   make release RELEASE_ARGS="--no-zip --keep"   # keep the unpacked folder only
+release: all
+	$(PYTHON) flash/pack_release.py --no-build $(RELEASE_ARGS)
 
 clean:
 	rm -rf $(BUILD_DIR)

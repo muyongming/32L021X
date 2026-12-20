@@ -3,6 +3,7 @@
 
 1) 导出
    FS-Techno 菜单：Export -> Preset 0 / Dev 0，得到 fs21xx_params_preset0_devX.h
+   （导出成 Preset 1/2/3 等别的索引也行，脚本会统一归一化成 preset0_dev0 的符号名）
    文件名保持工具默认即可（带 preset/dev 索引没关系，脚本会统一符号名）。
 
 2) 放进来
