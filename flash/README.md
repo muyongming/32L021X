@@ -232,6 +232,10 @@ flash\pack_release.bat --no-tools      rem 不打进 OpenOCD（CI 用，见下�
 
 产物：`dist\AT32L021_FW_<时间>.zip`（约 1.9 MB / 24 个文件，单固件包）。
 
+Linux / macOS / Git Bash 下等价入口是 `make release`：先走 `all` 编译，再调
+`pack_release.py --no-build` 出 zip，额外参数通过 `RELEASE_ARGS` 传入，例如
+`make release RELEASE_ARGS="--name fw_v1.2 --no-tools"`。
+
 `--no-tools` 用于没有 Windows 版 `openocd.exe` 的机器（CI runner）：包内仍有一键
 `Flash.bat`、固件和 `at32l021.cfg`，但不含 `tools/openocd.exe` 与 `tools/scripts/`，
 改附一份 `tools/README.txt` 说明如何补齐。CI 因此能出包而不联网下载工具链
@@ -270,11 +274,10 @@ AT32L021_FW_.../
 
 FS2105SE 的上电初始化使用 Fs-Techno 官方调音工具导出的参数文件：
 
-- 数据源：`src/fs21xx_params_preset0_dev0.h`（寄存器表 25 项 + 左右声道 DSP RAM 各 308 个 32-bit 字）。
+- 数据源：`src/fs21xx_params_std.h` / `_treble.h` / `_voice.h` / `_bypass.h`（寄存器表 26 项 + 左右声道 DSP RAM 各 308 个 32-bit 字）。
 - 加载器：`src/fs2105se_preset.c` / `.h`，负责把表按正确时序写入芯片。
-- 启动横幅会打印：`FS2105SE preset: official tool export <时间>, 25 regs + 616 RAM words`。
 
-**后续替换调音参数**：用官方工具重新导出头文件后，直接覆盖 `src/fs21xx_params_preset0_dev0.h`，重新编译烧录即可，无需改动加载逻辑。若新文件的表名/长度宏命名变化，只需改 `src/fs2105se_preset.c` 顶部的 `FS_PRESET_*` 别名。
+**后续替换调音参数**：把官方工具导出的 `.h` 丢进 `src/eq_conf/`，再运行 `python convert_eq.py`（或双击工程根目录 `convert_eq.bat`）——会自动校验结构、归一化符号名、备份旧表、写入两个工程并编译。也可以手动覆盖对应的 `src/fs21xx_params_<profile>.h`，只要导出符号仍是 `*_preset0_dev0` 这套名字；若导出用了别的预设索引，先归一化或同步改 `src/fs_preset_<profile>.c` 里的引用。
 
 EQ 切换默认会重载这份官方 preset（因为旧的 FLAT 系数是占位假数据，会覆盖真实调音 RAM）。如需恢复旧的占位 FLAT 表机制，在编译时加 `-DFS_USE_OFFICIAL_PRESET=0`。
 
@@ -311,7 +314,7 @@ EQ 切换默认会重载这份官方 preset（因为旧的 FLAT 系数是占位�
 
 ```
 [FS] DEVID=0x2019 OK
-[FS] preset STD 2026_12_12_15:30: regs=26 ram=308/ch
+[FS] preset STD 2026_12_20_16:39: regs=26 ram=308/ch
 [FS] registers done (26) / left CRAM done (308) / right CRAM done (308)
 [FS] I2S 48000Hz/3072000Hz PLL=016C/0090/0003 I2SCTRL=980B
 [I2C2] stats: WR=1269 RD=0 err=0 (ack=0 to=0) last=OK

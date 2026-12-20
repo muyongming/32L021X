@@ -62,6 +62,7 @@ make TOOLCHAIN=/opt/gcc-arm-none-eabi/bin/arm-none-eabi-
 ```bash
 make check        # = 编译 + 协议主机测试（与 CI 门禁一致）
 make hosttest     # 只跑 tests/protocol_host_test.c，用主机 gcc/clang
+make release      # 编译 + 打一键烧录包 dist/AT32L021_FW_<时间>.zip
 ```
 
 `make hosttest` 会自动在 `$(HOSTCC)` / `cc` / `gcc` / `clang` 里挑一个能真正执行的
@@ -297,14 +298,15 @@ MCU -> HOST : FF 55 |  STATUS_ID | LEN | DATA[LEN] | CHECK_SUM
   更省事的做法：把导出的 `.h` 丢进 `src/eq_conf/`，双击工程根目录的 `convert_eq.bat`
   （或 `python convert_eq.py`）——结构校验、符号名归一化、旧表备份、写入两个工程、编译一次完成，
   用法见 `src/eq_conf/README.txt`。
-  四份表的导出时间（启动行会打印对应音效的时间戳）：STD `2026_12_12_15:30`、
-  TREBLE `2026_12_11_22:25`、VOICE `2026_12_13_11:37`、BYPASS `2026_12_12_15:30`
-  （BYPASS 目前是 STD 的拷贝占位，把默认曲线导出后覆盖即生效）。STD 与 TREBLE 的 EQ 段目前完全相同
-  （只差 `0x0CE/0x123/0x124` 三个元数据字），TREBLE 仍是原始默认曲线，重调后覆盖才会真正不同。
+  四份表的导出时间（启动行会打印对应音效的时间戳）：STD `2026_12_20_16:39`、
+  TREBLE `2026_12_20_16:40`、VOICE `2026_12_20_16:39`、BYPASS `2026_12_12_15:30`
+  （BYPASS 目前仍是 STD 的旧拷贝占位，把默认曲线导出后覆盖即生效）。三份新表寄存器表相同，
+  RAM 系数 STD↔TREBLE 各声道差 3 字、STD↔VOICE 差 15 字、TREBLE↔VOICE 差 18 字。
   切换时若目标表与芯片现有数据完全相同，会跳过整片重载（日志 `[FS] EQ VOICE same as STD, no reload`）；
   数据不同时只写差异：逐字比较后按连续差异段推送（每段一次 `DACEQA` + 数据口连续写），
   控制寄存器表三份导出相同则整段跳过，日志形如 `[FS] patch OK: 62 word(s), 34 run(s) L+R, 167 I2C write(s)`。
-  实测（350 kHz，`eq_bench.py` 2 轮 7 次切换，`err=0`，平均 251 ms）：
+  实测（350 kHz，`eq_bench.py` 2 轮 7 次切换，`err=0`，平均 251 ms；下表是 2026_12_12 那版参数的
+  基准，新表差异字数变了耗时会有小幅差别）：
   | 切换 | 差异字/段 | I2C 写次数 | 端到端耗时 |
   | --- | --- | --- | --- |
   | STD ↔ TREBLE | 6 字 / 4 段 | 48（原 1269） | 184 ms |
